@@ -107,3 +107,12 @@ def test_temporary_session_policy():
     assert "int(account['expires_at']) <= now()" in py
     assert "log('Ödül talebi kabul edildi; geçici hesap kaydı silindi.')" in py
     assert "toast(out.message);currentGame=null;await load()" in js
+
+
+def test_removed_log_button_does_not_break_settings():
+    from pathlib import Path
+    js=Path('static/app.js').read_text()
+    assert "logsRefresh').addEventListener" not in js
+    assert "saveTarget').addEventListener" in js
+    assert "if(err.status===401)" in js
+    assert "if(!account)throw Error" in js
