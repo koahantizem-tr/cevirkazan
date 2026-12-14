@@ -157,6 +157,13 @@ class TargetIn(BaseModel):
     target: str = Field(min_length=1, max_length=40)
 
 
+class SettingsIn(BaseModel):
+    phone: str
+    target: str = Field(min_length=1, max_length=40)
+    interval_seconds: int = Field(ge=60, le=3600)
+    max_checks: int = Field(ge=1, le=10000)
+
+
 def award_matches_target(name: str, target: str) -> bool:
     """Match a denomination token, not substrings such as 500 within 1500."""
     name, target = str(name).strip().casefold(), str(target).strip().casefold()
@@ -243,21 +250,36 @@ async def fetch_game(account):
 
 
 async def monitor(phone):
-    log('Hedef ödül salt-okunur takibi başlatıldı (60 sn aralık).')
+    """Limited, read-only polling; never spins or claims automatically."""
+    log('Hedef ödül takibi başlatıldı (API kurallarına uygun sınırlı sorgulama).')
+    checked = 0
     try:
         while True:
+            account = get_account(phone)
+            target = account.get('target', '').strip()
+            interval = max(60, min(3600, int(account.get('interval_seconds', 60))))
+            limit = max(1, min(10000, int(account.get('max_checks', 10))))
+            if checked >= limit:
+                log('Belirlenen maksimum sorgu sayısına ulaşıldı; takip durdu.')
+                break
             try:
-                account = get_account(phone)
-                target = account.get('target', '').strip()
                 data = await fetch_game(account)
+                checked += 1
                 matches = [award for award in data['awards'] if award_matches_target(award['name'], target)]
                 if any(award['won'] for award in matches):
-                    log('Hedef ödül kazanılmış olarak göründü. Takip durduruldu; otomatik talep gönderilmedi.')
+                    log('Hedef ödül kazanılmış göründü; takip durdu. Otomatik talep gönderilmedi.')
                     break
-                log('Hedef kontrol edildi; hedef dışındaki ödüller yok sayıldı.')
+                log(f'Hedef kontrolü {checked}/{limit}; diğer sonuçlar yok sayıldı.')
             except HTTPException as exc:
-                log(f'Takip uyarısı: HTTP {exc.status_code}')
-            await asyncio.sleep(60)
+                if exc.status_code in (429, 401, 403):
+                    log(f'API sınırı/yetkilendirme (HTTP {exc.status_code}); takip güvenli biçimde durdu.')
+                    break
+                checked += 1
+                log(f'Takip uyarısı: HTTP {exc.status_code}; kontrol {checked}/{limit}.')
+            if checked >= limit:
+                log('Maksimum sorgu sayısına ulaşıldı; takip durdu.')
+                break
+            await asyncio.sleep(interval)
     except asyncio.CancelledError:
         log('Takip durduruldu.')
         raise
@@ -329,7 +351,7 @@ async def state(request: Request):
     return {
         'csrf': session['csrf'], 'api_enabled': API_ENABLED,
         'persistent': bool(DATABASE_URL),
-        'accounts': [{'phone': p[0][-4:].rjust(10, '*'), 'key': p[0], 'running': p[0] in workers, 'target': get_account(p[0]).get('target', '')} for p in rows],
+        'accounts': [{'phone': p[0][-4:].rjust(10, '*'), 'key': p[0], 'running': p[0] in workers, 'target': get_account(p[0]).get('target', ''), 'interval_seconds': get_account(p[0]).get('interval_seconds', 60), 'max_checks': get_account(p[0]).get('max_checks', 10)} for p in rows],
         'logs': list(activity),
     }
 
@@ -404,8 +426,13 @@ async def claim(data: ClaimIn, request: Request):
         raise HTTPException(429, 'İki ödül talebi arasında en az 10 saniye olmalı')
     account = get_account(phone)
     current = await fetch_game(account)
-    if data.award_id not in [a['id'] for a in current['awards']]:
+    matched = [award for award in current['awards'] if award['id'] == data.award_id]
+    if not matched:
         raise HTTPException(400, 'Ödül mevcut listede bulunamadı')
+    if not award_matches_target(matched[0]['name'], account.get('target', '')):
+        raise HTTPException(400, 'Bu ödül seçtiğiniz hedefle eşleşmiyor')
+    if not matched[0]['won']:
+        raise HTTPException(400, 'Ödül henüz kazanılmış görünmüyor')
     last_claim[phone] = now()
     result = await shell_post('/api/Gamification/ClaimGameAward', {
         'customerAwardID': data.award_id,
@@ -429,6 +456,22 @@ async def set_target(data: TargetIn, request: Request):
     save(account)
     log('Hedef ödül ayarlandı.')
     return {'ok': True, 'target': target}
+
+
+@app.post('/api/settings')
+async def set_settings(data: SettingsIn, request: Request):
+    require_session(request, True)
+    phone = normalize_phone(data.phone)
+    if phone in workers:
+        raise HTTPException(409, 'Ayarları değiştirmek için önce takibi durdurun')
+    target = data.target.strip()
+    if target.casefold() in ('hepsi', 'all'):
+        raise HTTPException(422, 'Belirli bir hedef ödül seçin')
+    account = get_account(phone)
+    account.update(target=target, interval_seconds=data.interval_seconds, max_checks=data.max_checks)
+    save(account)
+    log('Hedef ödül ve takip aralığı/kotası kaydedildi.')
+    return {'ok': True, 'target': target, 'interval_seconds': data.interval_seconds, 'max_checks': data.max_checks}
 
 
 @app.post('/api/start')

@@ -50,3 +50,11 @@ Panel: http://localhost:8000 ; health: http://localhost:8000/health
 ## Güvenlik
 
 Güçlü yönetici şifresi, oturum çerezi (HttpOnly + Secure + SameSite Strict), CSRF başlığı, temel giriş hız sınırı, şifrelenmiş hesap saklama, gizli tokenların loglanmaması. GitHub'a gerçek `.env`, token, müşteri verisi, APK içinden çıkan oturum sırları yükleme. Küçük, tek yönetici panelidir; kamuya açık çok kullanıcılı SaaS olarak tasarlanmamıştır.
+
+## Takip ayarları
+
+Her hesap için hedef ödül (ör. `50`, `500`), kontrol aralığı (60–3600 saniye) ve sorgu sayısı üst sınırı (1–100) seçilebilir. Sistem **ödül üretmez / çarkı çeviremez**, yalnızca izinli durum sorgusu yapar. Hedef dışı ödüller filtrelenir; hedef kazanılmış görünürse izleme durur, otomatik talep gönderilmez. 429 / 401 / 403 yanıtlarında takip durur. Seçilen ödülün çıkması garanti değildir. Render Free uyuduğunda izleme devam etmez.
+
+## Takip ayarları
+
+Hesap seçtikten sonra **Hedef ödül** (örneğin `50`), **Kontrol aralığı** (60–3600 saniye) ve **Maksimum sorgu sayısı** (1–10.000) kullanıcı tarafından ayarlanabilir. Süre API hız limitinin altında olamaz, HTTP 429 gelirse takip durur. Bu sorgular yalnızca *durum okuma* işlemleridir; ödül oluşturmaz, sonucu değiştirmez veya otomatik ödül talep etmez. Ücretsiz Render uykuya geçince takip de durur.
