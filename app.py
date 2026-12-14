@@ -1,0 +1,424 @@
+"""CevirKazan web dashboard, designed for Render's free web service.
+
+This is an independent adaptation of an Android APK. The third-party API is
+unofficial/unverified: opt in with SHELL_API_ENABLED=true only if permitted.
+"""
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import sqlite3
+import time
+import uuid
+from collections import deque
+from pathlib import Path
+
+import httpx
+from cryptography.fernet import Fernet
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+from pydantic import BaseModel, Field
+
+try:
+    import psycopg
+except ImportError:
+    psycopg = None
+
+APP_SECRET = os.getenv('APP_SECRET', '')
+ADMIN_PASSWORD = os.getenv('ADMIN_PASSWORD', '')
+if len(APP_SECRET) < 24 or len(ADMIN_PASSWORD) < 12:
+    raise RuntimeError('APP_SECRET (>=24 chars) and ADMIN_PASSWORD (>=12 chars) are required')
+API_ENABLED = os.getenv('SHELL_API_ENABLED', 'false').lower() == 'true'
+DATABASE_URL = os.getenv('DATABASE_URL', '')
+SQLITE_PATH = os.getenv('SQLITE_PATH', '/tmp/cevirkazan.db')
+BASE = 'https://shellmobileapi.extra360connect.com'
+COUNTRY_ID = 'eb09e594-b301-ec11-a85d-000d3a229408'
+serializer = URLSafeTimedSerializer(APP_SECRET, salt='ck-session-v1')
+cipher = Fernet(base64.urlsafe_b64encode(hashlib.sha256(APP_SECRET.encode()).digest()))
+app = FastAPI(title='ÇevirKazan Web', docs_url=None, redoc_url=None)
+pending = {}   # temporary OTP values, intentionally lost on service restart
+workers = {}   # polling tasks are non-persistent on free Render
+activity = deque(maxlen=150)
+login_attempts = {}
+last_claim = {}
+
+
+def now():
+    return int(time.time())
+
+
+def log(message):
+    # Never log secrets, access tokens, SMS values, full API bodies or phone numbers.
+    activity.appendleft({'time': time.strftime('%H:%M:%S', time.localtime()), 'message': message})
+
+
+def connect():
+    if DATABASE_URL:
+        if psycopg is None:
+            raise RuntimeError('psycopg is needed for DATABASE_URL')
+        return psycopg.connect(DATABASE_URL, connect_timeout=8)
+    return sqlite3.connect(SQLITE_PATH, timeout=10)
+
+
+def initialize_db():
+    db = connect()
+    try:
+        cur = db.cursor()
+        cur.execute('CREATE TABLE IF NOT EXISTS accounts (phone TEXT PRIMARY KEY, data TEXT NOT NULL)')
+        cur.close()
+        db.commit()
+    finally:
+        db.close()
+
+
+def query(sql, args=(), fetch=False):
+    db = connect()
+    try:
+        if DATABASE_URL:
+            sql = sql.replace('?', '%s')
+        cur = db.cursor()
+        cur.execute(sql, args)
+        rows = cur.fetchall() if fetch else None
+        cur.close()
+        db.commit()
+        return rows
+    finally:
+        db.close()
+
+
+def save(account):
+    phone = account['phone']
+    ciphertext = cipher.encrypt(json.dumps(account, ensure_ascii=False).encode()).decode()
+    query('INSERT INTO accounts (phone,data) VALUES (?,?) ON CONFLICT(phone) DO UPDATE SET data=excluded.data', (phone, ciphertext))
+
+
+def get_account(phone):
+    rows = query('SELECT data FROM accounts WHERE phone=?', (phone,), True)
+    if not rows:
+        raise HTTPException(404, 'Hesap bulunamadı')
+    try:
+        return json.loads(cipher.decrypt(rows[0][0].encode()).decode())
+    except Exception:
+        raise HTTPException(409, 'Oturum anahtarı değişti; kayıt çözülemiyor')
+
+
+def normalize_phone(value):
+    phone = re.sub(r'[^0-9]', '', str(value))
+    if phone.startswith('90') and len(phone) == 12:
+        phone = phone[2:]
+    if phone.startswith('0') and len(phone) == 11:
+        phone = phone[1:]
+    if not re.fullmatch(r'5\d{9}', phone):
+        raise HTTPException(422, '10 haneli Türkiye cep telefonu numarası girin')
+    return phone
+
+
+def require_session(request, mutation=False):
+    raw = request.cookies.get('ck_session', '')
+    try:
+        data = serializer.loads(raw, max_age=43200)
+    except (BadSignature, SignatureExpired):
+        raise HTTPException(401, 'Yönetici girişi gerekli')
+    if mutation and not hmac.compare_digest(str(data.get('csrf', '')), request.headers.get('x-csrf-token', '')):
+        raise HTTPException(403, 'Güvenlik doğrulaması başarısız')
+    return data
+
+
+def ensure_api():
+    if not API_ENABLED:
+        raise HTTPException(503, 'Shell API bağlantısı kapalı. Yetkili kullanım için SHELL_API_ENABLED=true ayarlayın.')
+
+
+class LoginIn(BaseModel):
+    password: str
+
+
+class OtpIn(BaseModel):
+    phone: str
+    device_id: str = Field(default='', max_length=150)
+
+
+class VerifyIn(BaseModel):
+    phone: str
+    otp: str = Field(min_length=4, max_length=12)
+
+
+class PhoneIn(BaseModel):
+    phone: str
+
+
+class ClaimIn(BaseModel):
+    phone: str
+    award_id: str = Field(min_length=1, max_length=150)
+
+
+async def shell_post(path, body, access_token=''):
+    headers = {
+        'Accept': 'application/json', 'Accept-Language': 'tr-TR',
+        'Content-Type': 'application/json; charset=UTF-8',
+        'User-Agent': 'CevirKazanWeb/1.0',
+        'Authorization': 'Bearer ' + access_token if access_token else 'Bearer',
+    }
+    try:
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=False) as client:
+            response = await client.post(BASE + path, json=body, headers=headers)
+        if response.status_code == 429:
+            raise HTTPException(429, 'API hız limiti. Daha sonra tekrar deneyin.')
+        if response.status_code in (401, 403):
+            raise HTTPException(response.status_code, 'API oturumu geçersiz veya yetkisiz')
+        if response.status_code >= 400:
+            raise HTTPException(502, f'API HTTP {response.status_code}')
+        data = response.json()
+        if not isinstance(data, dict):
+            raise ValueError('Unexpected response')
+    except httpx.RequestError:
+        raise HTTPException(502, 'Shell API bağlantısı kurulamadı')
+    except (ValueError, json.JSONDecodeError):
+        raise HTTPException(502, 'Shell API JSON yanıtı geçersiz')
+    result = data.get('result') or {}
+    if str(result.get('isSuccess')).lower() != 'true':
+        msg = str(result.get('errorMessage') or 'API isteği başarısız')[:160]
+        raise HTTPException(400, msg)
+    return ((data.get('response') or {}).get('data') or {})
+
+
+async def fresh_token(account):
+    out = await shell_post('/api/Token/GetToken', {
+        'authValue': account['auth_value'], 'customerID': account['customer_id'],
+        'deviceID': account['device_id'],
+    })
+    token = out.get('accessToken')
+    if not token:
+        raise HTTPException(502, 'API accessToken döndürmedi')
+    account['access_token'] = token
+    save(account)
+    return token
+
+
+async def fetch_game(account):
+    payload = {'customerID': account['customer_id'], 'deviceID': account['device_id'], 'gamificationType': 1}
+    if not account.get('access_token'):
+        await fresh_token(account)
+    try:
+        data = await shell_post('/api/Gamification/GetGamification', payload, account['access_token'])
+    except HTTPException as exc:
+        if exc.status_code not in (401, 403):
+            raise
+        await fresh_token(account)
+        data = await shell_post('/api/Gamification/GetGamification', payload, account['access_token'])
+    awards = data.get('awardList') or []
+    return {
+        'name': str(data.get('name') or 'Oyun'),
+        'play_status': bool(data.get('playStatus')),
+        'message': str(data.get('playStatusMessage') or ''),
+        'total': data.get('totalPlayCount'),
+        'limit': data.get('totalPlayLimit'),
+        'remaining': data.get('totalRemainingPlayCount'),
+        'awards': [
+            {'id': str(a.get('id') or ''), 'name': str(a.get('name') or 'Ödül'), 'won': bool(a.get('isWon'))}
+            for a in awards if isinstance(a, dict)
+        ],
+    }
+
+
+async def monitor(phone):
+    log('Ödül durumu takibi başlatıldı (60 sn aralık).')
+    try:
+        while True:
+            try:
+                await fetch_game(get_account(phone))
+                log('Ödül durumu kontrol edildi.')
+            except HTTPException as exc:
+                log(f'Takip uyarısı: HTTP {exc.status_code}')
+            await asyncio.sleep(60)
+    except asyncio.CancelledError:
+        log('Takip durduruldu.')
+        raise
+    finally:
+        workers.pop(phone, None)
+
+
+@app.on_event('startup')
+async def startup():
+    initialize_db()
+    log('Kontrol paneli hazır. Ücretsiz Render uykuya geçebilir.')
+
+
+@app.on_event('shutdown')
+async def shutdown():
+    for task in list(workers.values()):
+        task.cancel()
+    if workers:
+        await asyncio.gather(*workers.values(), return_exceptions=True)
+
+
+@app.get('/')
+async def home():
+    return FileResponse(Path(__file__).parent / 'static' / 'index.html')
+
+
+@app.get('/static/{name}')
+async def static_asset(name: str):
+    if name not in ('style.css', 'app.js', 'manifest.webmanifest'):
+        raise HTTPException(404)
+    return FileResponse(Path(__file__).parent / 'static' / name)
+
+
+@app.get('/health')
+async def health():
+    return {'status': 'ok'}
+
+
+@app.post('/api/login')
+async def login(data: LoginIn, request: Request):
+    key = (request.client.host if request.client else 'unknown')
+    attempts = [t for t in login_attempts.get(key, []) if now() - t < 900]
+    if len(attempts) >= 8:
+        raise HTTPException(429, 'Çok fazla deneme; daha sonra tekrar deneyin')
+    correct = hmac.compare_digest(hashlib.sha256(data.password.encode()).digest(), hashlib.sha256(ADMIN_PASSWORD.encode()).digest())
+    if not correct:
+        attempts.append(now())
+        login_attempts[key] = attempts
+        raise HTTPException(401, 'Hatalı yönetici şifresi')
+    login_attempts.pop(key, None)
+    csrf = secrets.token_urlsafe(24)
+    response = JSONResponse({'ok': True, 'csrf': csrf})
+    response.set_cookie('ck_session', serializer.dumps({'csrf': csrf}), httponly=True, secure=os.getenv('COOKIE_SECURE', 'true').lower() == 'true', samesite='strict', max_age=43200)
+    return response
+
+
+@app.post('/api/logout')
+async def logout(request: Request):
+    require_session(request, True)
+    response = JSONResponse({'ok': True})
+    response.delete_cookie('ck_session')
+    return response
+
+
+@app.get('/api/state')
+async def state(request: Request):
+    session = require_session(request)
+    rows = query('SELECT phone FROM accounts ORDER BY phone', fetch=True)
+    return {
+        'csrf': session['csrf'], 'api_enabled': API_ENABLED,
+        'persistent': bool(DATABASE_URL),
+        'accounts': [{'phone': p[0][-4:].rjust(10, '*'), 'key': p[0], 'running': p[0] in workers} for p in rows],
+        'logs': list(activity),
+    }
+
+
+@app.post('/api/otp')
+async def send_otp(data: OtpIn, request: Request):
+    require_session(request, True)
+    ensure_api()
+    phone = normalize_phone(data.phone)
+    if phone in pending and now() - pending[phone]['sent'] < 60:
+        raise HTTPException(429, 'SMS göndermek için 60 saniye bekleyin')
+    device_id = data.device_id.strip() or str(uuid.uuid4())
+    if not data.device_id.strip():
+        # Web client identifies itself honestly as a Render-hosted web interface;
+        # the provider can reject registrations not supported by its API.
+        result = await shell_post('/api/Device/CreateOrUpdateDevice', {
+            'appVersion': '1.1.0', 'customerID': '', 'deviceBrand': 'Web',
+            'deviceModel': 'Render Cloud', 'deviceNotificationPermission': False,
+            'deviceType': 1, 'operatingSystemVersion': 'Web', 'pushToken': '',
+            'timeZoneOffSet': 'GMT+3:00', 'userDeviceLanguage': 'tr', 'deviceID': device_id,
+        })
+        device_id = str(result.get('deviceID') or device_id)
+    response = await shell_post('/api/Login/SendLoginOTP', {
+        'deviceID': device_id, 'mobilePhoneCountryID': COUNTRY_ID,
+        'mobilePhoneNumber': phone, 'recaptchaV3Response': '',
+    })
+    otp_data = response.get('otpData')
+    if not otp_data:
+        raise HTTPException(502, 'API otpData döndürmedi')
+    pending[phone] = {'device_id': device_id, 'otp_data': otp_data, 'sent': now()}
+    log('SMS doğrulama kodu istendi.')
+    return {'ok': True}
+
+
+@app.post('/api/verify')
+async def verify(data: VerifyIn, request: Request):
+    require_session(request, True)
+    ensure_api()
+    phone = normalize_phone(data.phone)
+    p = pending.get(phone)
+    if not p or now() - p['sent'] > 300:
+        raise HTTPException(400, 'SMS oturumu bulunamadı veya süresi doldu')
+    info = await shell_post('/api/Login/Login', {
+        'deviceID': p['device_id'], 'mobilePhoneCountryID': COUNTRY_ID,
+        'mobilePhoneNumber': phone, 'otp': data.otp, 'otpData': p['otp_data'],
+    })
+    customer = info.get('customer') or {}
+    customer_id = str(customer.get('id') or customer.get('customerID') or customer.get('customerId') or '')
+    auth_value = str(info.get('authValue') or '')
+    if not auth_value or not customer_id:
+        raise HTTPException(502, 'API müşteri kimliği veya authValue döndürmedi')
+    account = {'phone': phone, 'device_id': p['device_id'], 'customer_id': customer_id, 'auth_value': auth_value, 'access_token': ''}
+    await fresh_token(account)
+    pending.pop(phone, None)
+    log('Yeni hesap güvenli oturum kasasına eklendi.')
+    return {'ok': True}
+
+
+@app.post('/api/game')
+async def game(data: PhoneIn, request: Request):
+    require_session(request, True)
+    ensure_api()
+    return await fetch_game(get_account(normalize_phone(data.phone)))
+
+
+@app.post('/api/claim')
+async def claim(data: ClaimIn, request: Request):
+    require_session(request, True)
+    ensure_api()
+    phone = normalize_phone(data.phone)
+    if now() - last_claim.get(phone, 0) < 10:
+        raise HTTPException(429, 'İki ödül talebi arasında en az 10 saniye olmalı')
+    account = get_account(phone)
+    current = await fetch_game(account)
+    if data.award_id not in [a['id'] for a in current['awards']]:
+        raise HTTPException(400, 'Ödül mevcut listede bulunamadı')
+    last_claim[phone] = now()
+    result = await shell_post('/api/Gamification/ClaimGameAward', {
+        'customerAwardID': data.award_id,
+        'customerID': account['customer_id'], 'deviceID': account['device_id'],
+    }, account['access_token'])
+    log('Kullanıcı onayıyla tek ödül talebi gönderildi.')
+    return {'ok': True, 'message': 'Ödül talebi API tarafından kabul edildi.', 'result': {'status': 'sent'}}
+
+
+@app.post('/api/start')
+async def start(data: PhoneIn, request: Request):
+    require_session(request, True)
+    ensure_api()
+    phone = normalize_phone(data.phone)
+    get_account(phone)
+    if phone not in workers:
+        workers[phone] = asyncio.create_task(monitor(phone))
+    return {'ok': True}
+
+
+@app.post('/api/stop')
+async def stop(data: PhoneIn, request: Request):
+    require_session(request, True)
+    phone = normalize_phone(data.phone)
+    if phone in workers:
+        workers[phone].cancel()
+    return {'ok': True}
+
+
+@app.post('/api/delete')
+async def delete_account(data: PhoneIn, request: Request):
+    require_session(request, True)
+    phone = normalize_phone(data.phone)
+    if phone in workers:
+        workers[phone].cancel()
+    query('DELETE FROM accounts WHERE phone=?', (phone,))
+    log('Hesap kasadan silindi.')
+    return {'ok': True}
