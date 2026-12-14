@@ -449,7 +449,7 @@ async def set_target(data: TargetIn, request: Request):
     if phone in workers:
         raise HTTPException(409, 'Hedefi değiştirmek için önce takibi durdurun')
     target = data.target.strip()
-    if not target or target.lower() in ('hepsi', 'all'):
+    if target not in ('50', '100', '250', '500', '1000'):
         raise HTTPException(422, 'Belirli bir hedef ödül girin')
     account = get_account(phone)
     account['target'] = target
@@ -465,8 +465,8 @@ async def set_settings(data: SettingsIn, request: Request):
     if phone in workers:
         raise HTTPException(409, 'Ayarları değiştirmek için önce takibi durdurun')
     target = data.target.strip()
-    if target.casefold() in ('hepsi', 'all'):
-        raise HTTPException(422, 'Belirli bir hedef ödül seçin')
+    if target not in ('50', '100', '250', '500', '1000'):
+        raise HTTPException(422, 'Listeden geçerli bir hedef ödül seçin')
     account = get_account(phone)
     account.update(target=target, interval_seconds=data.interval_seconds, max_checks=data.max_checks)
     save(account)

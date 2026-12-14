@@ -58,3 +58,7 @@ Her hesap için hedef ödül (ör. `50`, `500`), kontrol aralığı (60–3600 s
 ## Takip ayarları
 
 Hesap seçtikten sonra **Hedef ödül** (örneğin `50`), **Kontrol aralığı** (60–3600 saniye) ve **Maksimum sorgu sayısı** (1–10.000) kullanıcı tarafından ayarlanabilir. Süre API hız limitinin altında olamaz, HTTP 429 gelirse takip durur. Bu sorgular yalnızca *durum okuma* işlemleridir; ödül oluşturmaz, sonucu değiştirmez veya otomatik ödül talep etmez. Ücretsiz Render uykuya geçince takip de durur.
+
+## Hedef seçim menüsü
+
+Hedef tutarı yazmak yerine 50, 100, 250, 500 veya 1.000 TL seçeneklerinden biri seçilir. Her hesaba ayrı kaydedilir. Kontrol aralığı 60–3600 saniye ve toplam sorgu sayısı 1–10.000 olarak belirlenebilir. Bu ayarlar sadece sorgulama ve filtrelemeyi yönetir; ödül sonucunu belirlemez, otomatik ödül talebi ya da seri çark çevirme sağlamaz. APK’deki alan gerçekte serbest metindir; menü kullanımı kolaylaştırmak için eklenmiştir.

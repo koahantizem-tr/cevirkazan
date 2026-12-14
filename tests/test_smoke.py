@@ -54,3 +54,12 @@ def test_request_count_bounds():
             pass
         else:
             assert False, 'out-of-range request count accepted'
+
+
+def test_award_selection_ui_and_legacy_target():
+    from pathlib import Path
+    html = (Path(__file__).parent.parent/'static/index.html').read_text()
+    js = (Path(__file__).parent.parent/'static/app.js').read_text()
+    for value in ('50', '100', '250', '500', '1000'):
+        assert f'<option value="{value}">' in html
+    assert 'function normalizeTarget' in js
