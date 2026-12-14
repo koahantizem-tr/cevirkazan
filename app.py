@@ -160,7 +160,7 @@ class TargetIn(BaseModel):
 class SettingsIn(BaseModel):
     phone: str
     target: str = Field(min_length=1, max_length=40)
-    interval_seconds: int = Field(ge=60, le=3600)
+    interval_seconds: int = Field(ge=10, le=3600)
     max_checks: int = Field(ge=1, le=10000)
 
 
@@ -257,7 +257,7 @@ async def monitor(phone):
         while True:
             account = get_account(phone)
             target = account.get('target', '').strip()
-            interval = max(60, min(3600, int(account.get('interval_seconds', 60))))
+            interval = max(10, min(3600, int(account.get('interval_seconds', 30))))
             limit = max(1, min(10000, int(account.get('max_checks', 10))))
             if checked >= limit:
                 log('Belirlenen maksimum sorgu sayısına ulaşıldı; takip durdu.')
@@ -351,7 +351,7 @@ async def state(request: Request):
     return {
         'csrf': session['csrf'], 'api_enabled': API_ENABLED,
         'persistent': bool(DATABASE_URL),
-        'accounts': [{'phone': p[0][-4:].rjust(10, '*'), 'key': p[0], 'running': p[0] in workers, 'target': get_account(p[0]).get('target', ''), 'interval_seconds': get_account(p[0]).get('interval_seconds', 60), 'max_checks': get_account(p[0]).get('max_checks', 10)} for p in rows],
+        'accounts': [{'phone': p[0][-4:].rjust(10, '*'), 'key': p[0], 'running': p[0] in workers, 'target': get_account(p[0]).get('target', ''), 'interval_seconds': get_account(p[0]).get('interval_seconds', 30), 'max_checks': get_account(p[0]).get('max_checks', 10)} for p in rows],
         'logs': list(activity),
     }
 

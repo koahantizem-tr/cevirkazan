@@ -10,7 +10,7 @@ Android APK'dan uyarlanan, Türkçe mobil uyumlu bir web kontrol panelidir. **AP
 - Oyun ve ödül durumunu manuel sorgulama
 - Açıkça kullanıcı onayıyla tek bir ödül talebi; paralel/seri otomatik ödül alma yok
 - Hesap başına hedef ödül seçimi (ör. 500), hedef dışındaki ödülleri gizleme, hedef kazanıldığında salt-okunur takibi durdurma
-- 60 saniyede bir salt-okunur takip, loglar, hesap silme; otomatik çark çevirme veya otomatik ödül talebi yok
+- 10 saniyeye kadar kısa aralıkla bir salt-okunur takip, loglar, hesap silme; otomatik çark çevirme veya otomatik ödül talebi yok
 - Ücretsiz Render web service için `render.yaml` ve `/health` endpoint'i
 
 ## Render kurulumu
@@ -62,3 +62,7 @@ Hesap seçtikten sonra **Hedef ödül** (örneğin `50`), **Kontrol aralığı**
 ## Hedef seçim menüsü
 
 Hedef tutarı yazmak yerine 50, 100, 250, 500 veya 1.000 TL seçeneklerinden biri seçilir. Her hesaba ayrı kaydedilir. Kontrol aralığı 60–3600 saniye ve toplam sorgu sayısı 1–10.000 olarak belirlenebilir. Bu ayarlar sadece sorgulama ve filtrelemeyi yönetir; ödül sonucunu belirlemez, otomatik ödül talebi ya da seri çark çevirme sağlamaz. APK’deki alan gerçekte serbest metindir; menü kullanımı kolaylaştırmak için eklenmiştir.
+
+## Takip sıklığı
+
+Takip aralığı panelden 10–3600 saniye arasında seçilebilir (varsayılan 30 saniye). Tek bir salt-okunur oyun durumu sorgusu yapılır, paralel çark çevirme veya otomatik ödül talebi yoktur. API 429 yanıtı verirse takip durur. Sağlayıcı daha uzun aralık istiyorsa onun sınırı uygulanmalıdır.

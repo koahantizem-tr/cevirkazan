@@ -32,7 +32,7 @@ def test_target_matches(monkeypatch):
 def test_settings_validation():
     from app import SettingsIn, award_matches_target
     from pydantic import ValidationError
-    assert SettingsIn(phone='5551234567', target='50', interval_seconds=60, max_checks=10000).max_checks == 10000
+    assert SettingsIn(phone='5551234567', target='50', interval_seconds=10, max_checks=10000).max_checks == 10000
     try:
         SettingsIn(phone='5551234567', target='50', interval_seconds=0.05, max_checks=1000)
         assert False, 'Limits should be enforced'
@@ -46,10 +46,10 @@ def test_request_count_bounds():
     from app import SettingsIn
     from pydantic import ValidationError
     for count in (1, 100, 1000, 10000):
-        assert SettingsIn(phone='5551234567', target='500', interval_seconds=60, max_checks=count).max_checks == count
+        assert SettingsIn(phone='5551234567', target='500', interval_seconds=10, max_checks=count).max_checks == count
     for count in (0, 10001):
         try:
-            SettingsIn(phone='5551234567', target='500', interval_seconds=60, max_checks=count)
+            SettingsIn(phone='5551234567', target='500', interval_seconds=10, max_checks=count)
         except ValidationError:
             pass
         else:
