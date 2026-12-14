@@ -152,6 +152,22 @@ class PhoneIn(BaseModel):
     phone: str
 
 
+class TargetIn(BaseModel):
+    phone: str
+    target: str = Field(min_length=1, max_length=40)
+
+
+def award_matches_target(name: str, target: str) -> bool:
+    """Match a denomination token, not substrings such as 500 within 1500."""
+    name, target = str(name).strip().casefold(), str(target).strip().casefold()
+    if not name or not target:
+        return False
+    # A simple numerical target matches a complete numerical token only.
+    if re.fullmatch(r'\d+', target):
+        return re.search(r'(?<![\d.,])' + re.escape(target) + r'(?![\d.,])', name) is not None
+    return target == name
+
+
 class ClaimIn(BaseModel):
     phone: str
     award_id: str = Field(min_length=1, max_length=150)
@@ -227,12 +243,18 @@ async def fetch_game(account):
 
 
 async def monitor(phone):
-    log('Ödül durumu takibi başlatıldı (60 sn aralık).')
+    log('Hedef ödül salt-okunur takibi başlatıldı (60 sn aralık).')
     try:
         while True:
             try:
-                await fetch_game(get_account(phone))
-                log('Ödül durumu kontrol edildi.')
+                account = get_account(phone)
+                target = account.get('target', '').strip()
+                data = await fetch_game(account)
+                matches = [award for award in data['awards'] if award_matches_target(award['name'], target)]
+                if any(award['won'] for award in matches):
+                    log('Hedef ödül kazanılmış olarak göründü. Takip durduruldu; otomatik talep gönderilmedi.')
+                    break
+                log('Hedef kontrol edildi; hedef dışındaki ödüller yok sayıldı.')
             except HTTPException as exc:
                 log(f'Takip uyarısı: HTTP {exc.status_code}')
             await asyncio.sleep(60)
@@ -307,7 +329,7 @@ async def state(request: Request):
     return {
         'csrf': session['csrf'], 'api_enabled': API_ENABLED,
         'persistent': bool(DATABASE_URL),
-        'accounts': [{'phone': p[0][-4:].rjust(10, '*'), 'key': p[0], 'running': p[0] in workers} for p in rows],
+        'accounts': [{'phone': p[0][-4:].rjust(10, '*'), 'key': p[0], 'running': p[0] in workers, 'target': get_account(p[0]).get('target', '')} for p in rows],
         'logs': list(activity),
     }
 
@@ -393,12 +415,30 @@ async def claim(data: ClaimIn, request: Request):
     return {'ok': True, 'message': 'Ödül talebi API tarafından kabul edildi.', 'result': {'status': 'sent'}}
 
 
+@app.post('/api/target')
+async def set_target(data: TargetIn, request: Request):
+    require_session(request, True)
+    phone = normalize_phone(data.phone)
+    if phone in workers:
+        raise HTTPException(409, 'Hedefi değiştirmek için önce takibi durdurun')
+    target = data.target.strip()
+    if not target or target.lower() in ('hepsi', 'all'):
+        raise HTTPException(422, 'Belirli bir hedef ödül girin')
+    account = get_account(phone)
+    account['target'] = target
+    save(account)
+    log('Hedef ödül ayarlandı.')
+    return {'ok': True, 'target': target}
+
+
 @app.post('/api/start')
 async def start(data: PhoneIn, request: Request):
     require_session(request, True)
     ensure_api()
     phone = normalize_phone(data.phone)
-    get_account(phone)
+    account = get_account(phone)
+    if not account.get('target', '').strip():
+        raise HTTPException(422, 'Takibe başlamadan önce hedef ödülü seçin')
     if phone not in workers:
         workers[phone] = asyncio.create_task(monitor(phone))
     return {'ok': True}

@@ -9,7 +9,8 @@ Android APK'dan uyarlanan, Türkçe mobil uyumlu bir web kontrol panelidir. **AP
 - Hesap kasasında Fernet ile şifrelenmiş oturum verileri
 - Oyun ve ödül durumunu manuel sorgulama
 - Açıkça kullanıcı onayıyla tek bir ödül talebi; paralel/seri otomatik ödül alma yok
-- 60 saniyede bir salt-okunur takip, loglar, hesap silme
+- Hesap başına hedef ödül seçimi (ör. 500), hedef dışındaki ödülleri gizleme, hedef kazanıldığında salt-okunur takibi durdurma
+- 60 saniyede bir salt-okunur takip, loglar, hesap silme; otomatik çark çevirme veya otomatik ödül talebi yok
 - Ücretsiz Render web service için `render.yaml` ve `/health` endpoint'i
 
 ## Render kurulumu
