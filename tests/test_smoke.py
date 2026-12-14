@@ -84,3 +84,15 @@ def test_live_feed_and_backoff_ui():
     assert "await asyncio.sleep(cooldown)" in py
     assert "}},5000);" in js
     assert '<details class="settings-card">' in html
+
+
+def test_pompa_brand_and_remember():
+    from pathlib import Path
+    html=Path('static/index.html').read_text()
+    js=Path('static/app.js').read_text()
+    py=Path('app.py').read_text()
+    assert '<b>POMPA</b>' in html
+    assert '<svg' in html and 'id="remember"' in html
+    assert 'BARINDIRMA' not in html and 'id="notice"' not in html
+    assert "remember: bool = False" in py and 'max_age=2592000' in py
+    assert "remember:$('remember').checked" in js

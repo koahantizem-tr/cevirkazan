@@ -121,7 +121,9 @@ def normalize_phone(value):
 def require_session(request, mutation=False):
     raw = request.cookies.get('ck_session', '')
     try:
-        data = serializer.loads(raw, max_age=43200)
+        data = serializer.loads(raw, max_age=2592000)
+        if not data.get('remember') and int(time.time()) - int(data.get('issued', 0)) > 43200:
+            raise SignatureExpired('Oturum süresi doldu')
     except (BadSignature, SignatureExpired):
         raise HTTPException(401, 'Yönetici girişi gerekli')
     if mutation and not hmac.compare_digest(str(data.get('csrf', '')), request.headers.get('x-csrf-token', '')):
@@ -136,6 +138,7 @@ def ensure_api():
 
 class LoginIn(BaseModel):
     password: str
+    remember: bool = False
 
 
 class OtpIn(BaseModel):
@@ -366,7 +369,12 @@ async def login(data: LoginIn, request: Request):
     login_attempts.pop(key, None)
     csrf = secrets.token_urlsafe(24)
     response = JSONResponse({'ok': True, 'csrf': csrf})
-    response.set_cookie('ck_session', serializer.dumps({'csrf': csrf}), httponly=True, secure=os.getenv('COOKIE_SECURE', 'true').lower() == 'true', samesite='strict', max_age=43200)
+    remember = bool(data.remember)
+    payload = {'csrf': csrf, 'remember': remember, 'issued': now()}
+    cookie_options = {'httponly': True, 'secure': os.getenv('COOKIE_SECURE', 'true').lower() == 'true', 'samesite': 'strict'}
+    if remember:
+        cookie_options['max_age'] = 2592000
+    response.set_cookie('ck_session', serializer.dumps(payload), **cookie_options)
     return response
 
 

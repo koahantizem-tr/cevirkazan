@@ -5,3 +5,39 @@
 
 /* POMPA — kompakt, canlı renkler */
 :root{color:#f8f5ff;background:#0b0e23}body{background:radial-gradient(circle at 12% 3%,#6f2cc347,transparent 40%),radial-gradient(circle at 92% 12%,#06bfc12a,transparent 38%),#0b0e23}.glow{background:radial-gradient(ellipse at 55% 0%,#9c41ee44,transparent 65%)}.brand b{font-weight:850;letter-spacing:1.7px;font-size:26px;background:linear-gradient(90deg,#fff,#b6a0ff,#47f3e4);-webkit-background-clip:text;background-clip:text;color:transparent}.brand small{color:#b9abec}.logo{background:linear-gradient(140deg,#b942ff,#7354ff 55%,#00d5b9);box-shadow:0 8px 25px #8c39ec57}.panel,.stat{background:linear-gradient(160deg,#1c2143ee,#11182eef);border:1px solid #7368b35b;box-shadow:0 10px 32px #05081866}.primary{background:linear-gradient(100deg,#6d64ff,#bb3fdf 65%,#ec4a94);box-shadow:0 5px 18px #a44be955}.badge{background:#14584a65;color:#63fbd1;border-color:#268a77}.stats{gap:8px;margin-bottom:10px}.stat{padding:11px}.stat strong{margin:3px 0;font-size:24px}.panel{padding:15px}.heading{margin:0 0 11px}.heading h1{font-size:23px}.sectiontitle{margin-bottom:10px}.sectiontitle h2{font-size:17px}.notice{margin-bottom:11px;padding:8px 12px;font-size:11px;background:#302d504f}.columns{gap:11px}.actions{margin:10px 0}.actions #start{background:#067f72ac;border-color:#25ddc5}.actions #stop{background:#802b59a8;border-color:#ea6e9d}.settings-card,.game-details{background:#151c37;border-color:#605b945e}.logs{border-top:2px solid #a359ff}.log time{color:#45f0d1}input:focus,select:focus{border-color:#a077ff;box-shadow:0 0 0 3px #8855ff33}@media(max-width:760px){.panel{padding:13px}.stat{padding:10px 7px}.stat strong{font-size:21px}.brand b{font-size:23px}}
+
+/* POMPA v4 — full neon UI redesign, compact mobile layout */
+:root{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#f6f7ff;background:#070716}
+body{background:radial-gradient(ellipse at 8% 2%,rgba(183,38,255,.29),transparent 44%),radial-gradient(ellipse at 94% 8%,rgba(0,200,255,.23),transparent 44%),linear-gradient(150deg,#080820,#120c2c 55%,#070b20);background-attachment:fixed}
+.glow{background:radial-gradient(ellipse at 50% 0,rgba(255,33,196,.28),transparent 68%);height:400px}
+.wrap{max-width:1180px;padding:12px 14px}
+header{padding:9px 0 14px;border-bottom:1px solid #e53dff69;margin-bottom:14px}
+.brand{gap:10px}.brand b{font-size:30px;font-style:italic;font-weight:900;letter-spacing:1.3px;background:linear-gradient(95deg,#fff 5%,#ffc1f7 30%,#ff30bc 75%,#b97bff);-webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:0 0 23px #fc27af66}
+.brand small{color:#b2a9f2;font-size:9px;letter-spacing:2px}
+.logo{width:55px;height:55px;padding:4px;border-radius:18px;background:linear-gradient(125deg,#272053,#572067,#134666);border:1px solid #f160ee;box-shadow:0 0 15px #d642de99,0 0 34px #5438ce66}
+.logo svg{width:100%;height:100%;filter:drop-shadow(0 0 5px #ff39af)}
+.panel,.stat{background:linear-gradient(155deg,rgba(37,29,81,.96),rgba(13,19,52,.98));border:1px solid #b04ee5ad;border-radius:17px;box-shadow:0 7px 28px #0007,inset 0 1px #ffffff0b}
+.panel{padding:16px}.panel.logs{border-color:#19caff;border-top:2px solid #21def9;box-shadow:0 5px 25px #12c4e91a}
+.login{max-width:420px;background:linear-gradient(145deg,#291455,#101b46);border-color:#ef5dff;box-shadow:0 12px 45px #b12bbd44;padding:28px}
+.heroicon{font-size:42px}
+.heading{margin:3px 0 10px}.heading h1{font-size:23px}.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:10px}
+.stat{padding:12px 15px}.stat:first-child{border-color:#ec59ff}.stat:nth-child(2){border-color:#2be0d0}.stat span{color:#b7bbe5;font-size:10px}.stat strong{margin:4px 0 1px;color:#fff;font-size:27px}
+.badge{background:#063f3e;color:#6cffd7;border:1px solid #1de1ae;box-shadow:0 0 9px #00dfaa44}
+.badge.off{background:#59312f;color:#ffd397;border-color:#ffa948}
+.columns{gap:12px;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr)}
+.sectiontitle{margin-bottom:10px}.sectiontitle h2{font-size:17px;color:#fff}.sectiontitle>span{font-size:20px}
+label{margin:10px 0;color:#f0e4fc;font-size:12px}
+input,select{padding:11px 12px;border:1px solid #8b76bd;background:#15133a;color:#fff;border-radius:11px}
+input:focus,select:focus{border-color:#29dafc;box-shadow:0 0 0 3px #1faafc29}
+.primary{background:linear-gradient(110deg,#df24eb,#9a4bff 48%,#1fcaff);box-shadow:0 0 18px #dc35e852;color:#fff;font-weight:800}
+.ghost{background:linear-gradient(135deg,#29214f,#1b2852);border-color:#8674c7;color:#fff}
+.actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0}.actions .ghost{min-width:0;padding:11px 6px}
+.actions #start{background:linear-gradient(135deg,#0ece8a,#04776e);border-color:#42ffb7;box-shadow:0 0 15px #00e5a644}
+.actions #stop{background:linear-gradient(135deg,#fa3969,#ac1457);border-color:#ff7a9c;box-shadow:0 0 15px #ff28764a}
+.settings-card,.game-details{background:#130f32;border:1px solid #6a4b9c;border-radius:12px}.settings-card summary,.game-details summary{color:#e9d2ff}
+.loglist{max-height:310px}.log{border-color:#484677;padding:9px 6px;color:#f1eaff}.log time{color:#31dffa}
+.account{border-bottom-color:#52447a}.account span{color:#a6a1cf}
+#toast{background:#542a96;border:1px solid #bf5cff}
+.remember-row{display:flex;align-items:center;gap:9px;cursor:pointer;font-size:13px;margin:8px 0 15px}.remember-row input{appearance:auto;width:17px;height:17px;margin:0;accent-color:#c63bf8}
+.screen-reader-only{position:absolute;width:1px!important;height:1px!important;opacity:0;pointer-events:none;overflow:hidden;left:-10000px}
+@media(max-width:760px){.wrap{padding:10px}.brand b{font-size:25px}.logo{width:45px;height:45px;border-radius:13px}.panel{padding:13px}.columns{grid-template-columns:1fr;gap:10px}.columns>.panel:nth-child(2){order:1}.columns>.panel:first-child{order:2}.stats{gap:7px}.stat{padding:10px}.stat strong{font-size:24px}.loglist{max-height:260px}.heading h1{font-size:21px}}
