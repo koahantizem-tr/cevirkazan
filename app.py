@@ -46,6 +46,7 @@ workers = {}   # polling tasks are non-persistent on free Render
 activity = deque(maxlen=150)
 login_attempts = {}
 last_claim = {}
+ACCOUNT_TTL_SECONDS = 15 * 60  # Temporary encrypted storage; no external database required.
 
 
 def now():
@@ -93,6 +94,7 @@ def query(sql, args=(), fetch=False):
 
 def save(account):
     phone = account['phone']
+    account.setdefault('expires_at', now() + ACCOUNT_TTL_SECONDS)
     ciphertext = cipher.encrypt(json.dumps(account, ensure_ascii=False).encode()).decode()
     query('INSERT INTO accounts (phone,data) VALUES (?,?) ON CONFLICT(phone) DO UPDATE SET data=excluded.data', (phone, ciphertext))
 
@@ -102,9 +104,17 @@ def get_account(phone):
     if not rows:
         raise HTTPException(404, 'Hesap bulunamadı')
     try:
-        return json.loads(cipher.decrypt(rows[0][0].encode()).decode())
+        account = json.loads(cipher.decrypt(rows[0][0].encode()).decode())
     except Exception:
         raise HTTPException(409, 'Oturum anahtarı değişti; kayıt çözülemiyor')
+    # Older records receive a short lifetime when first accessed.
+    if not account.get('expires_at'):
+        account['expires_at'] = now() + ACCOUNT_TTL_SECONDS
+        save(account)
+    if int(account['expires_at']) <= now():
+        query('DELETE FROM accounts WHERE phone=?', (phone,))
+        raise HTTPException(410, '15 dakikalık oturum süresi doldu. Hesap silindi.')
+    return account
 
 
 def normalize_phone(value):
@@ -277,7 +287,13 @@ async def monitor(phone):
     cooldown = 120
     try:
         while True:
-            account = get_account(phone)
+            try:
+                account = get_account(phone)
+            except HTTPException as exc:
+                if exc.status_code in (404, 410):
+                    log('Oturumun süresi doldu veya hesap silindi; takip durdu.')
+                    break
+                raise
             target = account.get('target', '').strip()
             interval = max(10, min(3600, int(account.get('interval_seconds', 30))))
             limit = max(1, min(10000, int(account.get('max_checks', 10))))
@@ -390,10 +406,17 @@ async def logout(request: Request):
 async def state(request: Request):
     session = require_session(request)
     rows = query('SELECT phone FROM accounts ORDER BY phone', fetch=True)
+    valid_accounts = []
+    for (phone,) in rows:
+        try:
+            valid_accounts.append(get_account(phone))
+        except HTTPException as exc:
+            if exc.status_code not in (404, 410):
+                raise
     return {
         'csrf': session['csrf'], 'api_enabled': API_ENABLED,
         'persistent': bool(DATABASE_URL),
-        'accounts': [{'phone': p[0][-4:].rjust(10, '*'), 'key': p[0], 'running': p[0] in workers, 'target': get_account(p[0]).get('target', ''), 'interval_seconds': get_account(p[0]).get('interval_seconds', 30), 'max_checks': get_account(p[0]).get('max_checks', 10)} for p in rows],
+        'accounts': [{'phone': a['phone'][-4:].rjust(10, '*'), 'key': a['phone'], 'running': a['phone'] in workers, 'target': a.get('target', ''), 'interval_seconds': a.get('interval_seconds', 30), 'max_checks': a.get('max_checks', 10), 'expires_at': a.get('expires_at')} for a in valid_accounts],
         'logs': list(activity),
     }
 
@@ -451,7 +474,7 @@ async def verify(data: VerifyIn, request: Request):
     auth_value = str(info.get('authValue') or '')
     if not auth_value or not customer_id:
         raise HTTPException(502, 'API müşteri kimliği veya authValue döndürmedi')
-    account = {'phone': phone, 'device_id': p['device_id'], 'customer_id': customer_id, 'auth_value': auth_value, 'access_token': ''}
+    account = {'phone': phone, 'device_id': p['device_id'], 'customer_id': customer_id, 'auth_value': auth_value, 'access_token': '', 'expires_at': now() + ACCOUNT_TTL_SECONDS}
     await fresh_token(account)
     pending.pop(phone, None)
     log('Yeni hesap güvenli oturum kasasına eklendi.')
@@ -486,8 +509,11 @@ async def claim(data: ClaimIn, request: Request):
         'customerAwardID': data.award_id,
         'customerID': account['customer_id'], 'deviceID': account['device_id'],
     }, account['access_token'])
-    log('Kullanıcı onayıyla tek ödül talebi gönderildi.')
-    return {'ok': True, 'message': 'Ödül talebi API tarafından kabul edildi.', 'result': {'status': 'sent'}}
+    if phone in workers:
+        workers[phone].cancel()
+    query('DELETE FROM accounts WHERE phone=?', (phone,))
+    log('Ödül talebi kabul edildi; geçici hesap kaydı silindi.')
+    return {'ok': True, 'message': 'Ödül talebi kabul edildi. Hesap kaydı silindi.', 'result': {'status': 'sent'}}
 
 
 @app.post('/api/target')

@@ -96,3 +96,14 @@ def test_pompa_brand_and_remember():
     assert 'BARINDIRMA' not in html and 'id="notice"' not in html
     assert "remember: bool = False" in py and 'max_age=2592000' in py
     assert "remember:$('remember').checked" in js
+
+
+def test_temporary_session_policy():
+    from pathlib import Path
+    py=Path('app.py').read_text()
+    js=Path('static/app.js').read_text()
+    assert 'ACCOUNT_TTL_SECONDS = 15 * 60' in py
+    assert "'expires_at': now() + ACCOUNT_TTL_SECONDS" in py
+    assert "int(account['expires_at']) <= now()" in py
+    assert "log('Ödül talebi kabul edildi; geçici hesap kaydı silindi.')" in py
+    assert "toast(out.message);currentGame=null;await load()" in js
