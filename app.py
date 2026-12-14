@@ -191,7 +191,13 @@ async def shell_post(path, body, access_token=''):
         async with httpx.AsyncClient(timeout=httpx.Timeout(22.0, connect=8.0), follow_redirects=False) as client:
             response = await client.post(BASE + path, json=body, headers=headers)
         if response.status_code == 429:
-            raise HTTPException(429, 'API hız limiti. Daha sonra tekrar deneyin.')
+            # Respect the provider's retry delay; do not issue requests during cooldown.
+            raw_retry = response.headers.get('Retry-After', '')
+            try:
+                retry_after = max(30, min(3600, int(raw_retry)))
+            except ValueError:
+                retry_after = 120
+            raise HTTPException(429, 'API hız sınırına ulaşıldı.', headers={'Retry-After': str(retry_after)})
         if response.status_code in (401, 403):
             raise HTTPException(response.status_code, 'API oturumu geçersiz veya yetkisiz')
         if response.status_code >= 400:
@@ -253,10 +259,19 @@ async def fetch_game(account):
     }
 
 
+def classify_awards(awards, target):
+    """Provider awardList is a status list, not proof of a new spin outcome."""
+    won = [a for a in awards if a.get('won')]
+    targets = [a for a in won if award_matches_target(a.get('name', ''), target)]
+    ignored = [a for a in won if not award_matches_target(a.get('name', ''), target)]
+    return targets, ignored
+
+
 async def monitor(phone):
-    """Limited, read-only polling; never spins or claims automatically."""
-    log('Hedef ödül takibi başlatıldı (API kurallarına uygun sınırlı sorgulama).')
+    """Read-only status tracking, respecting the API's retry windows."""
+    log('Hedef ödül takibi başlatıldı.')
     checked = 0
+    cooldown = 120
     try:
         while True:
             account = get_account(phone)
@@ -264,24 +279,39 @@ async def monitor(phone):
             interval = max(10, min(3600, int(account.get('interval_seconds', 30))))
             limit = max(1, min(10000, int(account.get('max_checks', 10))))
             if checked >= limit:
-                log('Belirlenen maksimum sorgu sayısına ulaşıldı; takip durdu.')
+                log('Sorgu sınırına ulaşıldı; takip durdu.')
                 break
             try:
                 data = await fetch_game(account)
                 checked += 1
-                matches = [award for award in data['awards'] if award_matches_target(award['name'], target)]
-                if any(award['won'] for award in matches):
-                    log('Hedef ödül kazanılmış göründü; takip durdu. Otomatik talep gönderilmedi.')
+                targets, ignored = classify_awards(data['awards'], target)
+                if ignored:
+                    descriptions = ', '.join(a['name'][:45] for a in ignored[:4])
+                    log(f'API kaydı: {descriptions} — hedef dışı, es geçildi.')
+                if targets:
+                    descriptions = ', '.join(a['name'][:45] for a in targets[:4])
+                    log(f'HEDEF EŞLEŞTİ: {descriptions}. Takip durdu; otomatik talep yapılmadı.')
                     break
-                log(f'Hedef kontrolü {checked}/{limit}; diğer sonuçlar yok sayıldı.')
+                if not ignored:
+                    log(f'Kontrol {checked}/{limit}: yeni kazanılmış hedef ödül görünmüyor.')
+                else:
+                    log(f'Kontrol {checked}/{limit}: hedef {target} TL henüz görünmüyor.')
+                cooldown = 120
             except HTTPException as exc:
-                if exc.status_code in (429, 401, 403):
-                    log(f'API sınırı/yetkilendirme (HTTP {exc.status_code}); takip güvenli biçimde durdu.')
+                if exc.status_code == 429:
+                    retry = int((exc.headers or {}).get('Retry-After', '120'))
+                    cooldown = min(3600, max(retry, cooldown))
+                    log(f'API 429: hız sınırı. {cooldown} saniye bekleniyor; istek gönderilmeyecek.')
+                    await asyncio.sleep(cooldown)
+                    cooldown = min(3600, cooldown * 2)
+                    continue
+                if exc.status_code in (401, 403):
+                    log(f'Yetkilendirme hatası HTTP {exc.status_code}; takip durdu.')
                     break
                 checked += 1
-                log(f'Takip uyarısı: HTTP {exc.status_code}; kontrol {checked}/{limit}.')
+                log(f'Kontrol {checked}/{limit}: API HTTP {exc.status_code} hatası.')
             if checked >= limit:
-                log('Maksimum sorgu sayısına ulaşıldı; takip durdu.')
+                log('Sorgu sınırına ulaşıldı; takip durdu.')
                 break
             await asyncio.sleep(interval)
     except asyncio.CancelledError:

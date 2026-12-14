@@ -21,4 +21,13 @@ $('saveTarget').addEventListener('click',()=>action(async()=>{const target=$('ta
 $('selected').addEventListener('change',()=>{const account=state.accounts.find(a=>a.key===$('selected').value);$('targetAward').value=normalizeTarget(account?.target||'');$('intervalSeconds').value=String(account?.interval_seconds||30);$('maxChecks').value=account?.max_checks||10;currentGame=null;$('game').innerHTML='<div class="empty">Güncel oyun durumunu görmek için “Durumu sorgula” seç.</div>'});
 function renderGame(){const g=currentGame;const target=$('targetAward').value.trim().toLocaleLowerCase('tr');const matches=name=>{const val=String(name).trim().toLocaleLowerCase('tr');if(/^\d+$/.test(target))return new RegExp('(^|[^0-9.,])'+target+'(?![0-9.,])').test(val);return val===target};const visible=g.awards.filter(a=>target&&matches(a.name));$('game').innerHTML=`<h3>${esc(g.name)}</h3><p>${esc(g.message)}</p><div class="details"><div><span>OYNANAN</span><b>${esc(g.total??'–')}</b></div><div><span>LİMİT</span><b>${esc(g.limit??'–')}</b></div><div><span>KALAN</span><b>${esc(g.remaining??'–')}</b></div></div><h3>Ödüller</h3>${visible.length?visible.map(a=>`<div class="award"><b>${esc(a.name)}</b><button class="ghost" data-claim="${esc(a.id)}" ${!a.won?'disabled':''}>${a.won?'Talep et':'Kazanılmadı'}</button></div>`).join(''):'<div class="empty">Ödül kaydı yok.</div>'}`}
 $('game').addEventListener('click',e=>{const id=e.target.dataset.claim;if(!id)return;if(!confirm('Bu ödül için bir adet API talebi göndermek istiyor musun?'))return;action(async()=>{const out=await request('/api/claim',{phone:phone(),award_id:id});toast(out.message);currentGame=await request('/api/game',{phone:phone()});renderGame()})});
-load();setInterval(()=>{if(!$('dashboard').classList.contains('hidden'))load()},30000);
+load();
+let refreshing=false;
+setInterval(async()=>{if(document.hidden||$('dashboard').classList.contains('hidden')||refreshing)return;refreshing=true;try{
+  const next=await request('/api/state');
+  state=next;csrf=next.csrf;
+  // Live logs and counters refresh without overwriting in-progress settings edits.
+  $('accountCount').textContent=next.accounts.length;
+  $('activeCount').textContent=next.accounts.filter(a=>a.running).length;
+  $('logs').innerHTML=next.logs.length?next.logs.map(l=>`<div class="log"><time>${esc(l.time)}</time>${esc(l.message)}</div>`).join(''):'Henüz kayıt yok.';
+}catch(err){console.warn('Canlı durum güncellenemedi',err.message)}finally{refreshing=false}},5000);

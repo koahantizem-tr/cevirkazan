@@ -72,3 +72,15 @@ def test_otp_progress_ui():
     assert 'id="otpStatus"' in html and 'aria-live="polite"' in html
     assert "Kod gönderiliyor…" in js
     assert "Cihaz kaydı başarısız" in Path('app.py').read_text()
+
+
+def test_live_feed_and_backoff_ui():
+    from pathlib import Path
+    py=Path('app.py').read_text()
+    js=Path('static/app.js').read_text()
+    html=Path('static/index.html').read_text()
+    assert 'def classify_awards' in py
+    assert "response.headers.get('Retry-After'" in py
+    assert "await asyncio.sleep(cooldown)" in py
+    assert "}},5000);" in js
+    assert '<details class="settings-card">' in html
