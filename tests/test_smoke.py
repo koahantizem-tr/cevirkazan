@@ -63,3 +63,12 @@ def test_award_selection_ui_and_legacy_target():
     for value in ('50', '100', '250', '500', '1000'):
         assert f'<option value="{value}">' in html
     assert 'function normalizeTarget' in js
+
+
+def test_otp_progress_ui():
+    from pathlib import Path
+    html = Path('static/index.html').read_text()
+    js = Path('static/app.js').read_text()
+    assert 'id="otpStatus"' in html and 'aria-live="polite"' in html
+    assert "Kod gönderiliyor…" in js
+    assert "Cihaz kaydı başarısız" in Path('app.py').read_text()

@@ -188,7 +188,7 @@ async def shell_post(path, body, access_token=''):
         'Authorization': 'Bearer ' + access_token if access_token else 'Bearer',
     }
     try:
-        async with httpx.AsyncClient(timeout=20.0, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(22.0, connect=8.0), follow_redirects=False) as client:
             response = await client.post(BASE + path, json=body, headers=headers)
         if response.status_code == 429:
             raise HTTPException(429, 'API hız limiti. Daha sonra tekrar deneyin.')
@@ -199,8 +199,12 @@ async def shell_post(path, body, access_token=''):
         data = response.json()
         if not isinstance(data, dict):
             raise ValueError('Unexpected response')
+    except httpx.TimeoutException:
+        raise HTTPException(504, 'Shell API zaman aşımı: sağlayıcı zamanında yanıt vermedi.')
+    except httpx.ConnectError:
+        raise HTTPException(502, 'Shell API sunucusuna bağlantı kurulamadı (DNS, TLS veya ağ erişimi).')
     except httpx.RequestError:
-        raise HTTPException(502, 'Shell API bağlantısı kurulamadı')
+        raise HTTPException(502, 'Shell API ağ bağlantısında hata oluştu.')
     except (ValueError, json.JSONDecodeError):
         raise HTTPException(502, 'Shell API JSON yanıtı geçersiz')
     result = data.get('result') or {}
@@ -367,23 +371,29 @@ async def send_otp(data: OtpIn, request: Request):
     if not data.device_id.strip():
         # Web client identifies itself honestly as a Render-hosted web interface;
         # the provider can reject registrations not supported by its API.
-        result = await shell_post('/api/Device/CreateOrUpdateDevice', {
+        try:
+            result = await shell_post('/api/Device/CreateOrUpdateDevice', {
             'appVersion': '1.1.0', 'customerID': '', 'deviceBrand': 'Web',
             'deviceModel': 'Render Cloud', 'deviceNotificationPermission': False,
             'deviceType': 1, 'operatingSystemVersion': 'Web', 'pushToken': '',
             'timeZoneOffSet': 'GMT+3:00', 'userDeviceLanguage': 'tr', 'deviceID': device_id,
-        })
+            })
+        except HTTPException as exc:
+            raise HTTPException(exc.status_code, 'Cihaz kaydı başarısız: ' + str(exc.detail)) from exc
         device_id = str(result.get('deviceID') or device_id)
-    response = await shell_post('/api/Login/SendLoginOTP', {
-        'deviceID': device_id, 'mobilePhoneCountryID': COUNTRY_ID,
-        'mobilePhoneNumber': phone, 'recaptchaV3Response': '',
-    })
+    try:
+        response = await shell_post('/api/Login/SendLoginOTP', {
+            'deviceID': device_id, 'mobilePhoneCountryID': COUNTRY_ID,
+            'mobilePhoneNumber': phone, 'recaptchaV3Response': '',
+        })
+    except HTTPException as exc:
+        raise HTTPException(exc.status_code, 'SMS isteği başarısız: ' + str(exc.detail)) from exc
     otp_data = response.get('otpData')
     if not otp_data:
-        raise HTTPException(502, 'API otpData döndürmedi')
+        raise HTTPException(502, 'SMS yanıtı doğrulama oturumu (otpData) içermiyor. Gönderim doğrulanamadı.')
     pending[phone] = {'device_id': device_id, 'otp_data': otp_data, 'sent': now()}
     log('SMS doğrulama kodu istendi.')
-    return {'ok': True}
+    return {'ok': True, 'message': 'SMS isteği API tarafından kabul edildi. Kodun gelmesini bekleyin.'}
 
 
 @app.post('/api/verify')
