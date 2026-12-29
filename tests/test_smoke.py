@@ -60,7 +60,7 @@ def test_award_selection_ui_and_legacy_target():
     from pathlib import Path
     html = (Path(__file__).parent.parent/'static/index.html').read_text()
     js = (Path(__file__).parent.parent/'static/app.js').read_text()
-    for value in ('50', '100', '250', '500', '1000'):
+    for value in ('50', '100', '250', '500', '750', '1000'):
         assert f'<option value="{value}">' in html
     assert 'function normalizeTarget' in js
 
@@ -116,3 +116,10 @@ def test_removed_log_button_does_not_break_settings():
     assert "saveTarget').addEventListener" in js
     assert "if(err.status===401)" in js
     assert "if(!account)throw Error" in js
+
+
+def test_seven_hundred_fifty_reward():
+    from app import award_matches_target
+    assert award_matches_target('750 TL', '750')
+    assert not award_matches_target('1750 TL', '750')
+    assert not award_matches_target('500 TL', '750')
