@@ -181,3 +181,30 @@ def test_game_and_claim_consistency(monkeypatch):
     with pytest.raises(panel.HTTPException) as error:
         asyncio.run(panel.claim(panel.ClaimIn(phone=account['phone'], target='50', award_id='a'), None))
     assert error.value.status_code == 409
+
+
+def test_tracking_countdown(monkeypatch):
+    import asyncio
+    import app as panel
+    phone = '5551234567'
+    account = dict(target='750', interval_seconds=10, max_checks=2)
+    monkeypatch.setattr(panel, 'get_account', lambda _: account)
+    monkeypatch.setattr(panel, 'now', lambda: 100)
+    replies = iter([None, {'awards': []}, {'awards': []}])
+    waits = []
+
+    async def fetch(_):
+        result = next(replies)
+        if result is None:
+            raise panel.HTTPException(429, headers={'Retry-After': '150'})
+        return result
+
+    async def sleep(delay):
+        waits.append((delay, panel.progress[phone].copy()))
+
+    monkeypatch.setattr(panel, 'fetch_game', fetch)
+    monkeypatch.setattr(panel.asyncio, 'sleep', sleep)
+    asyncio.run(panel.monitor(phone))
+    assert waits == [(150, dict(checked=0, next_at=250, limited=True)),
+                     (10, dict(checked=1, next_at=110, limited=False))]
+    assert phone not in panel.progress

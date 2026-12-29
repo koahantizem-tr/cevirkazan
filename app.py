@@ -43,6 +43,7 @@ cipher = Fernet(base64.urlsafe_b64encode(hashlib.sha256(APP_SECRET.encode()).dig
 app = FastAPI(title='ÇevirKazan Web', docs_url=None, redoc_url=None)
 pending = {}   # temporary OTP values, intentionally lost on service restart
 workers = {}   # polling tasks are non-persistent on free Render
+progress = {}
 activity = deque(maxlen=150)
 login_attempts = {}
 last_claim = {}
@@ -304,6 +305,7 @@ async def monitor(phone):
     """Read-only status tracking, respecting the API's retry windows."""
     log('Hedef ödül takibi başlatıldı.')
     checked = 0
+    status = progress[phone] = dict(checked=0, next_at=None, limited=False)
     cooldown = 120
     try:
         while True:
@@ -321,6 +323,7 @@ async def monitor(phone):
                 log('Sorgu sınırına ulaşıldı; takip durdu.')
                 break
             try:
+                status.update(next_at=None, limited=False)
                 data = await fetch_game(account)
                 checked += 1
                 targets, ignored = classify_awards(data['awards'], target)
@@ -344,6 +347,7 @@ async def monitor(phone):
                     retry = int((exc.headers or {}).get('Retry-After', '120'))
                     cooldown = min(3600, max(retry, cooldown))
                     log(f'API 429: hız sınırı. {cooldown} saniye bekleniyor; istek gönderilmeyecek.')
+                    status.update(checked=checked, next_at=now()+cooldown, limited=True)
                     await asyncio.sleep(cooldown)
                     cooldown = min(3600, cooldown * 2)
                     continue
@@ -355,11 +359,13 @@ async def monitor(phone):
             if checked >= limit:
                 log('Sorgu sınırına ulaşıldı; takip durdu.')
                 break
+            status.update(checked=checked, next_at=now()+interval, limited=False)
             await asyncio.sleep(interval)
     except asyncio.CancelledError:
         log('Takip durduruldu.')
         raise
     finally:
+        progress.pop(phone, None)
         workers.pop(phone, None)
 
 
@@ -438,8 +444,8 @@ async def state(request: Request):
                 raise
     return {
         'csrf': session['csrf'], 'api_enabled': API_ENABLED,
-        'persistent': bool(DATABASE_URL),
-        'accounts': [{'phone': a['phone'][-4:].rjust(10, '*'), 'key': a['phone'], 'running': a['phone'] in workers, 'target': a.get('target', ''), 'interval_seconds': a.get('interval_seconds', 30), 'max_checks': a.get('max_checks', 10), 'expires_at': a.get('expires_at')} for a in valid_accounts],
+        'persistent': bool(DATABASE_URL), 'server_time': now(),
+        'accounts': [{'phone': a['phone'][-4:].rjust(10, '*'), 'key': a['phone'], 'running': a['phone'] in workers, 'progress': progress.get(a['phone']), 'target': a.get('target', ''), 'interval_seconds': a.get('interval_seconds', 30), 'max_checks': a.get('max_checks', 10), 'expires_at': a.get('expires_at')} for a in valid_accounts],
         'logs': list(activity),
     }
 
