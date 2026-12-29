@@ -282,7 +282,7 @@ async def fetch_game(account):
     awards = data.get('awardList') or []
     return {
         'name': str(data.get('name') or 'Oyun'),
-        'play_status': bool(data.get('playStatus')),
+        'play_status': play_flag(data.get('playStatus')),
         'message': str(data.get('playStatusMessage') or ''),
         'total': data.get('totalPlayCount'),
         'limit': data.get('totalPlayLimit'),
@@ -302,12 +302,32 @@ def classify_awards(awards, target):
     return targets, ignored
 
 
-def stop_reason(game):
+def play_flag(value):
+    text = str(value).strip().lower()
+    if text in ('1', 'true'):
+        return True
+    if text in ('0', 'false'):
+        return False
+    return None
+
+
+def rights_notice(game):
     message = str(game.get('message') or '').casefold()
     if 'sa75' in message or 'haklarınızın tamamını kullandınız' in message:
-        return 'SA75 · Sağlayıcı hakların bittiğini bildiriyor.'
+        if str(game.get('remaining', '')).isdigit() and int(game['remaining']) > 0:
+            return 'Hak sayacı ve oyun mesajı çelişiyor. Kullanılabilir hak doğrulanamadı.'
+        return 'Sağlayıcı hakların bittiğini bildiriyor.'
     if str(game.get('remaining')) == '0':
         return 'Kalan oyun hakkı yok.'
+    if game.get('play_status') is False:
+        return 'Sağlayıcı şu anda oyuna izin vermiyor.'
+    return ''
+
+
+def stop_reason(game):
+    notice = rights_notice(game)
+    if notice:
+        return notice
     if any(a.get('won') for a in game['awards']):
         return 'Kazanım kaydı bulundu. Talep durumu doğrulanmadı.'
     return ''
@@ -318,7 +338,17 @@ def game_view(account):
     if not game:
         return None
     target = account.get('target', '')
+    targets, ignored = classify_awards(game['awards'], target)
+    if targets:
+        result = 'Hedef kazanıldı · Talep onayı ayrı'
+    elif ignored:
+        result = 'Hedef dışı kazanım · POMPA talep göndermedi'
+    elif any(award_matches_target(a['name'], target) for a in game['awards']):
+        result = 'Hedef listede · Kazanım yok'
+    else:
+        result = 'Hedef listede yok'
     return {**game, 'target': target, 'stop_reason': stop_reason(game),
+            'target_status': result, 'rights_notice': rights_notice(game),
             'awards': [dict(a, matches=award_matches_target(a['name'], target),
                             valid_id=valid_award_id(game['awards'], a['id']))
                        for a in game['awards']]}
@@ -328,7 +358,8 @@ def remember_game(phone, account, game):
     latest = get_account(phone)
     if latest.get('expires_at') != account.get('expires_at') or latest.get('device_id') != account.get('device_id'):
         raise HTTPException(409, 'Hesap oturumu değişti')
-    latest['last_game'] = game
+    previous = latest.get('last_game') or {}
+    latest['last_game'] = dict(game, previous_remaining=previous.get('remaining'), observed_at=now())
     save(latest)
     return game_view(latest)
 
@@ -571,6 +602,20 @@ async def claim(data: ClaimIn, request: Request):
     account = get_account(phone)
     if data.target != account.get("target"):
         raise HTTPException(409, "Hedef değişti. Durumu tekrar sorgulayın.")
+    cached = game_view(account)
+    if not cached or not any(a['matches'] and a['won'] and a['valid_id'] and a['id'] == data.award_id
+                             for a in cached['awards']):
+        raise HTTPException(400, 'Kayıtlı sonuçta bu hedef kazanımı doğrulanmadı')
+    if phone in workers or phone in querying:
+        raise HTTPException(409, 'İşlem devam ediyor')
+    querying.add(phone)
+    try:
+        return await confirm_award(phone, account, data)
+    finally:
+        querying.discard(phone)
+
+
+async def confirm_award(phone, account, data):
     current = await fetch_game(account)
     matched = [award for award in current['awards'] if award['id'] == data.award_id]
     if not data.award_id.strip() or len(matched) != 1:

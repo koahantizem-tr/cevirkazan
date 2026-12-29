@@ -54,13 +54,27 @@ function renderGame(){
     $('game').textContent='Hedefi kaydedip durumu tekrar sorgula.';
     return;
   }
-  const visible=g.awards.filter(a=>a.matches||a.won);
+  const visible=[...g.awards].sort((a,b)=>Number(b.matches)-Number(a.matches)||Number(b.won)-Number(a.won));
   const rows=visible.map(a=>{
-    const status=!a.matches?'Hedef dışı · Talep edilmedi':!a.won?'Kazanılmadı':!a.valid_id?'Kimlik doğrulanamadı':'';
+    const status=!a.won?'Kazanılmadı':!a.matches?'Hedef dışı · Talep edilmedi':!a.valid_id?'Kimlik doğrulanamadı':'';
     const control=status?`<span>${status}</span>`:`<button class="ghost" data-claim="${esc(a.id)}">Talep et</button>`;
     return `<div class="award"><b>${esc(a.name)}</b>${control}</div>`;
   }).join('');
-  $('game').innerHTML=`<h3>${esc(g.name)}</h3><p>${esc(g.message)}</p><b>${esc(g.stop_reason)}</b><div class="details"><div><span>OYNANAN</span><b>${esc(g.total??'–')}</b></div><div><span>LİMİT</span><b>${esc(g.limit??'–')}</b></div><div><span>KALAN</span><b>${esc(g.stop_reason?.includes('SA75')?'–':g.remaining??'–')}</b></div></div><h3>Ödüller</h3>${rows||'<div class="empty">Bu yanıtta kazanım görünmüyor.</div>'}`}
+  const play=g.play_status===true?'Oynanabilir':g.play_status===false?'Oynanamaz':'Bilinmiyor';
+  const time=g.observed_at?new Date(g.observed_at*1000).toLocaleTimeString('tr-TR'):'';
+  const remaining=g.remaining??'–';
+  const count=g.previous_remaining!=null&&String(g.previous_remaining)!==String(remaining)
+    ?g.previous_remaining+' → '+remaining:remaining;
+  $('game').innerHTML=`<h3>${esc(g.name)} · ${esc(time)}</h3>
+    <b>${esc(g.target)} TL · ${esc(g.target_status)}</b>
+    <div class="details"><div><span>OYNANAN</span><b>${esc(g.total??'–')}</b></div>
+    <div><span>LİMİT</span><b>${esc(g.limit??'–')}</b></div>
+    <div><span>KALAN</span><b>${esc(count)}</b></div></div>
+    <p>Oyun durumu · ${play}</p>
+    ${g.message?'<p>'+esc(g.message)+'</p>':''}
+    ${g.rights_notice?'<b>'+esc(g.rights_notice)+'</b>':''}
+    <h3>Ödüller</h3>${rows||'<div class="empty">Ödül listesi boş.</div>'}`;
+}
 $('game').addEventListener('click',e=>{const id=e.target.dataset.claim;if(!id)return;action(async()=>{const target=savedTarget();if(currentGame?.key!==phone()||currentGame.target!==target)throw Error('Durumu tekrar sorgula.');if(!confirm(target+' TL ödülü talep edilsin mi?'))return;const out=await request('/api/claim',{phone:phone(),target,award_id:id});toast(out.message);currentGame=null;await load();$('game').textContent=out.message})});
 $('speeds').addEventListener('click',e=>{
   if(e.target.dataset.speed)$('intervalSeconds').value=e.target.dataset.speed;

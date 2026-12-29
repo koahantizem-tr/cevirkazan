@@ -246,3 +246,47 @@ def test_stop_on_won_or_exhausted_and_reuse_result(monkeypatch):
             asyncio.run(panel.start(data, None))
         assert exc.value.status_code == 409
         assert len(calls) == 1
+
+
+def test_rights_are_separate_from_awards():
+    from app import game_view, play_flag, stop_reason
+    assert play_flag('false') is False and play_flag('0') is False
+    assert play_flag(True) is True and play_flag(None) is None
+    assert stop_reason(dict(play_status=False, remaining=1, awards=[]))
+    game = dict(message='Haklarınız bitti (SA75)', remaining=1, play_status=False,
+                awards=[dict(id='x', name='750 TL', won=False)])
+    view = game_view(dict(target='750', last_game=game))
+    assert 'çelişiyor' in view['rights_notice']
+    assert view['remaining'] == 1 and 'Kazanım yok' in view['target_status']
+    game['awards'] = []
+    assert 'listede yok' in game_view(dict(target='750', last_game=game))['target_status']
+
+
+def test_non_target_never_triggers_claim_or_another_check(monkeypatch):
+    import asyncio
+    import pytest
+    import app as panel
+    phone = '5551234567'
+    account = dict(phone=phone, target='750', last_game=dict(remaining=1, awards=[]))
+    calls = []
+    async def status(path, *args):
+        assert path.endswith('/GetGamification')
+        calls.append(path)
+        return dict(totalRemainingPlayCount=0, playStatus='false',
+                    awardList=[dict(id='small', name='50 TL', isWon=True),
+                               dict(id='large', name='750 TL', isWon=False)])
+    account.update(customer_id='test', device_id='example', access_token='mock')
+    monkeypatch.setattr(panel, 'shell_post', status)
+    monkeypatch.setattr(panel, 'require_session', lambda *args: None)
+    monkeypatch.setattr(panel, 'ensure_api', lambda: None)
+    monkeypatch.setattr(panel, 'get_account', lambda _: account.copy())
+    monkeypatch.setattr(panel, 'save', account.update)
+    asyncio.run(panel.monitor(phone))
+    game = asyncio.run(panel.game(panel.PhoneIn(phone=phone), None))
+    assert game['previous_remaining'] == 1 and game['remaining'] == 0
+    assert 'Hedef dışı' in game['target_status'] and game['play_status'] is False
+    for award_id in ('small', 'large'):
+        with pytest.raises(panel.HTTPException) as exc:
+            asyncio.run(panel.claim(panel.ClaimIn(phone=phone, target='750', award_id=award_id), None))
+        assert exc.value.status_code == 400
+    assert len(calls) == 1
