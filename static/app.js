@@ -12,15 +12,37 @@ $('loginForm').addEventListener('submit',e=>{e.preventDefault();action(async()=>
 $('logout').addEventListener('click',()=>action(async()=>{await request('/api/logout',{});csrf='';await load()}));
 $('otpForm').addEventListener('submit',async e=>{e.preventDefault();const button=$('otpSubmit');if(button.disabled)return;const message=$('otpStatus');const original=button.textContent;button.disabled=true;button.textContent='Kod gönderiliyor…';message.hidden=false;message.textContent='Shell API bağlantısı ve SMS isteği kontrol ediliyor…';$('verifyForm').classList.add('hidden');try{const out=await request('/api/otp',{phone:$('phone').value,device_id:$('device').value});message.textContent=out.message||'SMS isteği kabul edildi. Gelen kodu girin.';$('verifyForm').classList.remove('hidden');$('otp').focus();toast('SMS isteği kabul edildi. Gelen kodu gir.')}catch(err){message.textContent='Kod gönderilemedi: '+err.message;toast('Kod gönderilemedi: '+err.message,true)}finally{button.disabled=false;button.textContent=original}});
 $('verifyForm').addEventListener('submit',e=>{e.preventDefault();action(async()=>{await request('/api/verify',{phone:$('phone').value,otp:$('otp').value});$('verifyForm').classList.add('hidden');$('otp').value='';await load();toast('Hesap eklendi')})});
-$('refresh').addEventListener('click',()=>action(async()=>{currentGame=await request('/api/game',{phone:phone()});renderGame()}));
-$('start').addEventListener('click',()=>action(async()=>{await request('/api/start',{phone:phone()});await load();toast('Takip başlatıldı') }));
+$('refresh').addEventListener('click',()=>action(async()=>{savedTarget();const key=phone();const game=await request('/api/game',{phone:key});if(key!==$('selected').value)return;currentGame={...game,key};renderGame()}));
+$('start').addEventListener('click',()=>action(async()=>{savedTarget();await request('/api/start',{phone:phone()});await load();toast('Takip başlatıldı') }));
 $('stop').addEventListener('click',()=>action(async()=>{await request('/api/stop',{phone:phone()});await load();toast('Takip durduruldu') }));
 
 $('accounts').addEventListener('click',e=>{const key=e.target.dataset.del;if(!key)return;if(!confirm('Bu hesabı kalıcı olarak silmek istiyor musun?'))return;action(async()=>{await request('/api/delete',{phone:key});await load();toast('Hesap silindi')})});
 $('saveTarget').addEventListener('click',()=>action(async()=>{const button=$('saveTarget');if(button.disabled)return;const account=$('selected').value;if(!account)throw Error('Ayar kaydetmek için önce SMS ile doğrulanmış bir hesap seç.');const target=$('targetAward').value;if(!target)throw Error('Listeden hedef ödülü seç.');const interval_seconds=Number($('intervalSeconds').value),max_checks=Number($('maxChecks').value);if(!Number.isInteger(interval_seconds)||interval_seconds<10||interval_seconds>3600)throw Error('Aralık 10–3600 saniye olmalı.');if(!Number.isInteger(max_checks)||max_checks<1||max_checks>10000)throw Error('Sorgu sınırı 1–10.000 olmalı.');button.disabled=true;button.textContent='Kaydediliyor…';try{await request('/api/settings',{phone:account,target,interval_seconds,max_checks});await load();toast('Ayarlar kaydedildi')}finally{button.disabled=false;button.textContent='Ayarları kaydet'}}));
 $('selected').addEventListener('change',()=>{const account=state.accounts.find(a=>a.key===$('selected').value);$('targetAward').value=normalizeTarget(account?.target||'');$('intervalSeconds').value=String(account?.interval_seconds||30);$('maxChecks').value=account?.max_checks||10;currentGame=null;$('game').innerHTML='<div class="empty">Güncel oyun durumunu görmek için “Durumu sorgula” seç.</div>'});
-function renderGame(){const g=currentGame;const target=$('targetAward').value.trim().toLocaleLowerCase('tr');const matches=name=>{const val=String(name).trim().toLocaleLowerCase('tr');if(/^\d+$/.test(target))return new RegExp('(^|[^0-9.,])'+target+'(?![0-9.,])').test(val);return val===target};const visible=g.awards.filter(a=>target&&matches(a.name));$('game').innerHTML=`<h3>${esc(g.name)}</h3><p>${esc(g.message)}</p><div class="details"><div><span>OYNANAN</span><b>${esc(g.total??'–')}</b></div><div><span>LİMİT</span><b>${esc(g.limit??'–')}</b></div><div><span>KALAN</span><b>${esc(g.remaining??'–')}</b></div></div><h3>Ödüller</h3>${visible.length?visible.map(a=>`<div class="award"><b>${esc(a.name)}</b><button class="ghost" data-claim="${esc(a.id)}" ${!a.won?'disabled':''}>${a.won?'Talep et':'Kazanılmadı'}</button></div>`).join(''):'<div class="empty">Ödül kaydı yok.</div>'}`}
-$('game').addEventListener('click',e=>{const id=e.target.dataset.claim;if(!id)return;if(!confirm('Bu ödül için bir adet API talebi göndermek istiyor musun?'))return;action(async()=>{const out=await request('/api/claim',{phone:phone(),award_id:id});toast(out.message);currentGame=null;await load()})});
+function savedTarget(){
+  const key=phone();
+  const target=state.accounts.find(a=>a.key===key)?.target;
+  if(!target||target!==$('targetAward').value)throw Error('Önce hedef ödülü kaydet.');
+  return target;
+}
+$('targetAward').addEventListener('change',()=>{
+  currentGame=null;
+  $('game').textContent='Hedefi kaydedip durumu tekrar sorgula.';
+});
+function renderGame(){
+  const g=currentGame;
+  if(!g||g.key!==$('selected').value||g.target!==$('targetAward').value){
+    $('game').textContent='Hedefi kaydedip durumu tekrar sorgula.';
+    return;
+  }
+  const visible=g.awards.filter(a=>a.matches||a.won);
+  const rows=visible.map(a=>{
+    const status=!a.matches?'Es geçildi':!a.won?'Kazanılmadı':!a.valid_id?'Kimlik doğrulanamadı':'';
+    const control=status?`<span>${status}</span>`:`<button class="ghost" data-claim="${esc(a.id)}">Talep et</button>`;
+    return `<div class="award"><b>${esc(a.name)}</b>${control}</div>`;
+  }).join('');
+  $('game').innerHTML=`<h3>${esc(g.name)}</h3><p>${esc(g.message)}</p><div class="details"><div><span>OYNANAN</span><b>${esc(g.total??'–')}</b></div><div><span>LİMİT</span><b>${esc(g.limit??'–')}</b></div><div><span>KALAN</span><b>${esc(g.remaining??'–')}</b></div></div><h3>Ödüller</h3>${rows||'<div class="empty">Ödül kaydı yok.</div>'}`}
+$('game').addEventListener('click',e=>{const id=e.target.dataset.claim;if(!id)return;action(async()=>{const target=savedTarget();if(currentGame?.key!==phone()||currentGame.target!==target)throw Error('Durumu tekrar sorgula.');if(!confirm(target+' TL ödülü talep edilsin mi?'))return;const out=await request('/api/claim',{phone:phone(),target,award_id:id});toast(out.message);currentGame=null;await load();$('game').textContent=out.message})});
 load();
 let refreshing=false;
 setInterval(async()=>{if(document.hidden||$('dashboard').classList.contains('hidden')||refreshing)return;refreshing=true;try{

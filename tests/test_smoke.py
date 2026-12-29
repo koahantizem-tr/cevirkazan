@@ -123,3 +123,61 @@ def test_seven_hundred_fifty_reward():
     assert award_matches_target('750 TL', '750')
     assert not award_matches_target('1750 TL', '750')
     assert not award_matches_target('500 TL', '750')
+
+
+def test_exact_tl_targets():
+    from app import TARGETS, award_matches_target
+    for target in TARGETS:
+        for amount in TARGETS:
+            assert award_matches_target(f'{amount} TL', target) == (amount == target)
+    for label in ('750', '750 TL', '750,00 TL', '₺750', 'Yakıt 750TL', '750 TL yakıt'):
+        assert award_matches_target(label, '750'), label
+    for label in ('1.750 TL', '1750 TL', '750,50 TL', '7500 TL', '750 puan',
+                  '750 TL alışverişe 50 TL', '750 TL + 100 TL', '750 USD', '750 TLX'):
+        assert not award_matches_target(label, '750'), label
+    assert award_matches_target('1.000,00 TL', '1000')
+    assert not award_matches_target('750 TL', '50')
+
+
+def test_provider_status_and_ids():
+    from app import provider_won, classify_awards, valid_award_id
+    for value in (False, None, 'false', '0', 'no', 0, ''):
+        assert not provider_won(value)
+    target = {'name': '750 TL', 'won': True, 'id': 'ok'}
+    other = {'name': '1.750 TL', 'won': True, 'id': 'other'}
+    items = [target, other, dict(target, won='false', id='bad')]
+    assert classify_awards(items, '750') == ([target], [other])
+    assert valid_award_id(items, 'ok')
+    assert not valid_award_id(items + [target], 'ok')
+    assert not valid_award_id([dict(target, id=' ')], ' ')
+
+
+def test_game_and_claim_consistency(monkeypatch):
+    import asyncio
+    import app as panel
+    import pytest
+    account = dict(phone='5551234567', target='750', customer_id='c', device_id='d', access_token='fake')
+    monkeypatch.setattr(panel, 'get_account', lambda phone: account)
+    monkeypatch.setattr(panel, 'require_session', lambda *args: None)
+    monkeypatch.setattr(panel, 'ensure_api', lambda: None)
+    monkeypatch.setattr(panel, 'last_claim', {})
+    async def mock_status(path, *args):
+        assert path.endswith('/GetGamification')
+        return {'awardList': [
+            {'id': 'a', 'name': '750 TL', 'isWon': 'false'},
+            {'id': 'b', 'name': '1.750 TL', 'isWon': True},
+            {'id': 'c', 'name': '750 TL', 'isWon': True},
+            {'id': 'c', 'name': '750 TL', 'isWon': True},
+            {'id': ' ', 'name': '750 TL', 'isWon': True},
+        ]}
+    monkeypatch.setattr(panel, 'shell_post', mock_status)
+    data = asyncio.run(panel.game(panel.PhoneIn(phone=account['phone']), None))
+    assert data['target'] == '750'
+    assert not any(a['matches'] and a['won'] and a['valid_id'] for a in data['awards'])
+    for award_id in ('a', 'b', 'c', ' '):
+        with pytest.raises(panel.HTTPException) as error:
+            asyncio.run(panel.claim(panel.ClaimIn(phone=account['phone'], target='750', award_id=award_id), None))
+        assert error.value.status_code == 400
+    with pytest.raises(panel.HTTPException) as error:
+        asyncio.run(panel.claim(panel.ClaimIn(phone=account['phone'], target='50', award_id='a'), None))
+    assert error.value.status_code == 409

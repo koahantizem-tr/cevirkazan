@@ -177,18 +177,38 @@ class SettingsIn(BaseModel):
     max_checks: int = Field(ge=1, le=10000)
 
 
+TARGETS = ('50', '100', '250', '500', '750', '1000')
+# Accept a single whole TL amount. Reject mixed amounts and conditions with numbers.
+AMOUNT = re.compile(
+    r'[^\d₺%]*?(?<![\w.,%+−-])'
+    r'(?:(?:₺|tl)\s*(?P<prefix>1\.000|[0-9]+)(?:[,.]00)?(?!\w)'
+    r'|(?P<suffix>1\.000|[0-9]+)(?:[,.]00)?\s*(?:₺|tl)(?!\w))'
+    r'[^\d₺%]*'
+)
+
+
 def award_matches_target(name: str, target: str) -> bool:
-    """Match a denomination token, not substrings such as 500 within 1500."""
-    name, target = str(name).strip().casefold(), str(target).strip().casefold()
-    if not name or not target:
+    if target not in TARGETS:
         return False
-    # A simple numerical target matches a complete numerical token only.
-    if re.fullmatch(r'\d+', target):
-        return re.search(r'(?<![\d.,])' + re.escape(target) + r'(?![\d.,])', name) is not None
-    return target == name
+    label = str(name).strip().casefold()
+    if label == target:
+        return True
+    match = AMOUNT.fullmatch(label)
+    if not match:
+        return False
+    return (match['prefix'] or match['suffix']).replace('.', '') == target
+
+
+def valid_award_id(awards, award_id):
+    return bool(award_id.strip()) and sum(a['id'] == award_id for a in awards) == 1
+
+
+def provider_won(value):
+    return str(value).strip().casefold() in ('true', '1')
 
 
 class ClaimIn(BaseModel):
+    target: str = Field(min_length=1, max_length=40)
     phone: str
     award_id: str = Field(min_length=1, max_length=150)
 
@@ -266,7 +286,7 @@ async def fetch_game(account):
         'limit': data.get('totalPlayLimit'),
         'remaining': data.get('totalRemainingPlayCount'),
         'awards': [
-            {'id': str(a.get('id') or ''), 'name': str(a.get('name') or 'Ödül'), 'won': bool(a.get('isWon'))}
+            {'id': str(a.get('id') or ''), 'name': str(a.get('name') or 'Ödül'), 'won': provider_won(a.get('isWon'))}
             for a in awards if isinstance(a, dict)
         ],
     }
@@ -274,7 +294,7 @@ async def fetch_game(account):
 
 def classify_awards(awards, target):
     """Provider awardList is a status list, not proof of a new spin outcome."""
-    won = [a for a in awards if a.get('won')]
+    won = [a for a in awards if provider_won(a.get('won'))]
     targets = [a for a in won if award_matches_target(a.get('name', ''), target)]
     ignored = [a for a in won if not award_matches_target(a.get('name', ''), target)]
     return targets, ignored
@@ -309,7 +329,10 @@ async def monitor(phone):
                     log(f'API kaydı: {descriptions} — hedef dışı, es geçildi.')
                 if targets:
                     descriptions = ', '.join(a['name'][:45] for a in targets[:4])
-                    log(f'HEDEF EŞLEŞTİ: {descriptions}. Takip durdu; otomatik talep yapılmadı.')
+                    if any(valid_award_id(data['awards'], a['id']) for a in targets):
+                        log(f'HEDEF EŞLEŞTİ: {descriptions}. Talep için onay bekleniyor.')
+                    else:
+                        log(f'{descriptions} kazanıldı. Ödül kimliği doğrulanamadı, talep gönderilmedi.')
                     break
                 if not ignored:
                     log(f'Kontrol {checked}/{limit}: yeni kazanılmış hedef ödül görünmüyor.')
@@ -485,7 +508,13 @@ async def verify(data: VerifyIn, request: Request):
 async def game(data: PhoneIn, request: Request):
     require_session(request, True)
     ensure_api()
-    return await fetch_game(get_account(normalize_phone(data.phone)))
+    account = get_account(normalize_phone(data.phone))
+    game = await fetch_game(account)
+    game['target'] = account.get('target', '')
+    for award in game['awards']:
+        award['matches'] = award_matches_target(award['name'], game['target'])
+        award['valid_id'] = valid_award_id(game['awards'], award['id'])
+    return game
 
 
 @app.post('/api/claim')
@@ -496,10 +525,14 @@ async def claim(data: ClaimIn, request: Request):
     if now() - last_claim.get(phone, 0) < 10:
         raise HTTPException(429, 'İki ödül talebi arasında en az 10 saniye olmalı')
     account = get_account(phone)
+    if data.target != account.get("target"):
+        raise HTTPException(409, "Hedef değişti. Durumu tekrar sorgulayın.")
     current = await fetch_game(account)
     matched = [award for award in current['awards'] if award['id'] == data.award_id]
-    if not matched:
-        raise HTTPException(400, 'Ödül mevcut listede bulunamadı')
+    if not data.award_id.strip() or len(matched) != 1:
+        raise HTTPException(400, 'Ödül kimliği eksik veya benzersiz değil')
+    if get_account(phone).get('target') != account.get('target'):
+        raise HTTPException(409, 'Hedef değişti. Durumu tekrar sorgulayın.')
     if not award_matches_target(matched[0]['name'], account.get('target', '')):
         raise HTTPException(400, 'Bu ödül seçtiğiniz hedefle eşleşmiyor')
     if not matched[0]['won']:
@@ -523,7 +556,7 @@ async def set_target(data: TargetIn, request: Request):
     if phone in workers:
         raise HTTPException(409, 'Hedefi değiştirmek için önce takibi durdurun')
     target = data.target.strip()
-    if target not in ('50', '100', '250', '500', '750', '1000'):
+    if target not in TARGETS:
         raise HTTPException(422, 'Belirli bir hedef ödül girin')
     account = get_account(phone)
     account['target'] = target
@@ -539,7 +572,7 @@ async def set_settings(data: SettingsIn, request: Request):
     if phone in workers:
         raise HTTPException(409, 'Ayarları değiştirmek için önce takibi durdurun')
     target = data.target.strip()
-    if target not in ('50', '100', '250', '500', '750', '1000'):
+    if target not in TARGETS:
         raise HTTPException(422, 'Listeden geçerli bir hedef ödül seçin')
     account = get_account(phone)
     account.update(target=target, interval_seconds=data.interval_seconds, max_checks=data.max_checks)
