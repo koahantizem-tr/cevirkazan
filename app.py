@@ -44,6 +44,7 @@ app = FastAPI(title='ÇevirKazan Web', docs_url=None, redoc_url=None)
 pending = {}   # temporary OTP values, intentionally lost on service restart
 workers = {}   # polling tasks are non-persistent on free Render
 progress = {}
+querying = set()
 activity = deque(maxlen=150)
 login_attempts = {}
 last_claim = {}
@@ -301,8 +302,39 @@ def classify_awards(awards, target):
     return targets, ignored
 
 
+def stop_reason(game):
+    message = str(game.get('message') or '').casefold()
+    if 'sa75' in message or 'haklarınızın tamamını kullandınız' in message:
+        return 'SA75 · Sağlayıcı hakların bittiğini bildiriyor.'
+    if str(game.get('remaining')) == '0':
+        return 'Kalan oyun hakkı yok.'
+    if any(a.get('won') for a in game['awards']):
+        return 'Kazanım kaydı bulundu. Talep durumu doğrulanmadı.'
+    return ''
+
+
+def game_view(account):
+    game = account.get('last_game')
+    if not game:
+        return None
+    target = account.get('target', '')
+    return {**game, 'target': target, 'stop_reason': stop_reason(game),
+            'awards': [dict(a, matches=award_matches_target(a['name'], target),
+                            valid_id=valid_award_id(game['awards'], a['id']))
+                       for a in game['awards']]}
+
+
+def remember_game(phone, account, game):
+    latest = get_account(phone)
+    if latest.get('expires_at') != account.get('expires_at') or latest.get('device_id') != account.get('device_id'):
+        raise HTTPException(409, 'Hesap oturumu değişti')
+    latest['last_game'] = game
+    save(latest)
+    return game_view(latest)
+
+
 async def monitor(phone):
-    """Read-only status tracking, respecting the API's retry windows."""
+    """Stop on a reported win or exhausted play rights."""
     log('Hedef ödül takibi başlatıldı.')
     checked = 0
     status = progress[phone] = dict(checked=0, next_at=None, limited=False)
@@ -326,10 +358,11 @@ async def monitor(phone):
                 status.update(next_at=None, limited=False)
                 data = await fetch_game(account)
                 checked += 1
+                view = remember_game(phone, account, data)
                 targets, ignored = classify_awards(data['awards'], target)
                 if ignored:
                     descriptions = ', '.join(a['name'][:45] for a in ignored[:4])
-                    log(f'API kaydı: {descriptions} — hedef dışı, es geçildi.')
+                    log(f'Hedef dışı kazanım: {descriptions}. Talep gönderilmedi.')
                 if targets:
                     descriptions = ', '.join(a['name'][:45] for a in targets[:4])
                     if any(valid_award_id(data['awards'], a['id']) for a in targets):
@@ -337,10 +370,10 @@ async def monitor(phone):
                     else:
                         log(f'{descriptions} kazanıldı. Ödül kimliği doğrulanamadı, talep gönderilmedi.')
                     break
-                if not ignored:
-                    log(f'Kontrol {checked}/{limit}: yeni kazanılmış hedef ödül görünmüyor.')
-                else:
-                    log(f'Kontrol {checked}/{limit}: hedef {target} TL henüz görünmüyor.')
+                if view['stop_reason']:
+                    log(f"{view['stop_reason']} Takip durdu.")
+                    break
+                log(f'Kontrol {checked}/{limit}: kazanım bildirilmedi.')
                 cooldown = 120
             except HTTPException as exc:
                 if exc.status_code == 429:
@@ -445,7 +478,7 @@ async def state(request: Request):
     return {
         'csrf': session['csrf'], 'api_enabled': API_ENABLED,
         'persistent': bool(DATABASE_URL), 'server_time': now(),
-        'accounts': [{'phone': a['phone'][-4:].rjust(10, '*'), 'key': a['phone'], 'running': a['phone'] in workers, 'progress': progress.get(a['phone']), 'target': a.get('target', ''), 'interval_seconds': a.get('interval_seconds', 30), 'max_checks': a.get('max_checks', 10), 'expires_at': a.get('expires_at')} for a in valid_accounts],
+        'accounts': [{'phone': a['phone'][-4:].rjust(10, '*'), 'key': a['phone'], 'running': a['phone'] in workers, 'progress': progress.get(a['phone']), 'game': game_view(a), 'target': a.get('target', ''), 'interval_seconds': a.get('interval_seconds', 30), 'max_checks': a.get('max_checks', 10), 'expires_at': a.get('expires_at')} for a in valid_accounts],
         'logs': list(activity),
     }
 
@@ -514,13 +547,18 @@ async def verify(data: VerifyIn, request: Request):
 async def game(data: PhoneIn, request: Request):
     require_session(request, True)
     ensure_api()
-    account = get_account(normalize_phone(data.phone))
-    game = await fetch_game(account)
-    game['target'] = account.get('target', '')
-    for award in game['awards']:
-        award['matches'] = award_matches_target(award['name'], game['target'])
-        award['valid_id'] = valid_award_id(game['awards'], award['id'])
-    return game
+    phone = normalize_phone(data.phone)
+    account = get_account(phone)
+    cached = game_view(account)
+    if cached and (cached['stop_reason'] or phone in workers):
+        return cached
+    if phone in workers or phone in querying:
+        raise HTTPException(409, 'Sorgu devam ediyor')
+    querying.add(phone)
+    try:
+        return remember_game(phone, account, await fetch_game(account))
+    finally:
+        querying.discard(phone)
 
 
 @app.post('/api/claim')
@@ -595,6 +633,11 @@ async def start(data: PhoneIn, request: Request):
     account = get_account(phone)
     if not account.get('target', '').strip():
         raise HTTPException(422, 'Takibe başlamadan önce hedef ödülü seçin')
+    if phone in querying:
+        raise HTTPException(409, 'Sorgu devam ediyor')
+    cached = game_view(account)
+    if cached and cached['stop_reason']:
+        raise HTTPException(409, cached['stop_reason'])
     if phone not in workers:
         workers[phone] = asyncio.create_task(monitor(phone))
     return {'ok': True}

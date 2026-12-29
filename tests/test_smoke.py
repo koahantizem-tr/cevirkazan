@@ -157,6 +157,7 @@ def test_game_and_claim_consistency(monkeypatch):
     import app as panel
     import pytest
     account = dict(phone='5551234567', target='750', customer_id='c', device_id='d', access_token='fake')
+    monkeypatch.setattr(panel, 'save', lambda _: None)
     monkeypatch.setattr(panel, 'get_account', lambda phone: account)
     monkeypatch.setattr(panel, 'require_session', lambda *args: None)
     monkeypatch.setattr(panel, 'ensure_api', lambda: None)
@@ -188,6 +189,7 @@ def test_tracking_countdown(monkeypatch):
     import app as panel
     phone = '5551234567'
     account = dict(target='750', interval_seconds=10, max_checks=2)
+    monkeypatch.setattr(panel, 'save', lambda _: None)
     monkeypatch.setattr(panel, 'get_account', lambda _: account)
     monkeypatch.setattr(panel, 'now', lambda: 100)
     replies = iter([None, {'awards': []}, {'awards': []}])
@@ -208,3 +210,39 @@ def test_tracking_countdown(monkeypatch):
     assert waits == [(150, dict(checked=0, next_at=250, limited=True)),
                      (10, dict(checked=1, next_at=110, limited=False))]
     assert phone not in panel.progress
+
+
+def test_stop_on_won_or_exhausted_and_reuse_result(monkeypatch):
+    import asyncio
+    import pytest
+    import app as panel
+    phone = '5551234567'
+    data = panel.PhoneIn(phone=phone)
+    monkeypatch.setattr(panel, 'require_session', lambda *args: None)
+    monkeypatch.setattr(panel, 'ensure_api', lambda: None)
+    for response in [
+        dict(message='Tüm haklar kullanıldı (SA75)', remaining=1, awards=[]),
+        dict(remaining=0, awards=[]),
+        dict(remaining=1, awards=[dict(id='x', name='500 TL', won=True)]),
+        dict(remaining=1, awards=[dict(id='x', name='750 TL', won=True)]),
+    ]:
+        account = dict(target='750', max_checks=100, phone=phone)
+        calls = []
+        async def fetch(_):
+            calls.append(1)
+            return response
+        async def no_sleep(_):
+            raise AssertionError('unexpected next poll')
+        monkeypatch.setattr(panel.asyncio, 'sleep', no_sleep)
+        monkeypatch.setattr(panel, 'fetch_game', fetch)
+        monkeypatch.setattr(panel, 'get_account', lambda _: account.copy())
+        monkeypatch.setattr(panel, 'save', account.update)
+        asyncio.run(panel.monitor(phone))
+        result = asyncio.run(panel.game(data, None))
+        assert result['stop_reason']
+        if response['awards']:
+            assert result['awards'][0]['name'] == response['awards'][0]['name']
+        with pytest.raises(panel.HTTPException) as exc:
+            asyncio.run(panel.start(data, None))
+        assert exc.value.status_code == 409
+        assert len(calls) == 1

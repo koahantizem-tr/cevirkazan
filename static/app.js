@@ -5,7 +5,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 function toast(message,error=false){const el=$('toast');el.textContent=message;el.className='show'+(error?' error':'');setTimeout(()=>{el.className=''},4500)}
 async function request(path, body, auth=true){const res=await fetch(path,{method:body===undefined?'GET':'POST',credentials:'same-origin',headers:{'Content-Type':'application/json',...(auth&&body!==undefined?{'X-CSRF-Token':csrf}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});let data;try{data=await res.json()}catch{throw Error('Sunucudan geçersiz yanıt')};if(!res.ok){const error=new Error(typeof data.detail==='string'?data.detail:'İşlem başarısız (HTTP '+res.status+')');error.status=res.status;throw error}return data}
 async function action(fn){try{await fn()}catch(err){toast(err.message,true)}}
-async function load(){try{const next=await request('/api/state');state=next;receivedAt=Date.now();csrf=next.csrf;$('login').classList.add('hidden');$('dashboard').classList.remove('hidden');$('logout').classList.remove('hidden');render();renderTimer();return true}catch(err){if(err.status===401){$('dashboard').classList.add('hidden');$('logout').classList.add('hidden');$('login').classList.remove('hidden');return false}toast('Oturum kontrolü başarısız: '+err.message,true);return false}}
+async function load(){try{const next=await request('/api/state');state=next;receivedAt=Date.now();csrf=next.csrf;$('login').classList.add('hidden');$('dashboard').classList.remove('hidden');$('logout').classList.remove('hidden');render();renderTimer();syncGame();return true}catch(err){if(err.status===401){$('dashboard').classList.add('hidden');$('logout').classList.add('hidden');$('login').classList.remove('hidden');return false}toast('Oturum kontrolü başarısız: '+err.message,true);return false}}
 function render(){const ac=state.accounts;$('accountCount').textContent=ac.length;$('activeCount').textContent=ac.filter(a=>a.running).length;$('apiBadge').textContent=state.api_enabled?'API ETKİN':'API KAPALI';$('apiBadge').classList.toggle('off',!state.api_enabled);const selected=$('selected').value;$('selected').innerHTML='<option value="">Hesap seçin</option>'+ac.map(a=>`<option value="${esc(a.key)}">${esc(a.phone)}</option>`).join('');if(ac.some(a=>a.key===selected))$('selected').value=selected;const chosen=ac.find(a=>a.key===$('selected').value);$('targetAward').value=normalizeTarget(chosen?.target||'');$('intervalSeconds').value=String(chosen?.interval_seconds||30);$('maxChecks').value=chosen?.max_checks||10;$('accounts').innerHTML=ac.length?ac.map(a=>`<div class="account"><div><b>${esc(a.phone)}</b><span>${a.running?'● Aktif takip':'○ Takip pasif'}</span></div><button type="button" data-del="${esc(a.key)}" title="Hesabı sil">Sil</button></div>`).join(''):'<div class="empty">Henüz hesap eklenmedi.</div>';$('logs').innerHTML=state.logs.length?state.logs.map(l=>`<div class="log"><time>${esc(l.time)}</time>${esc(l.message)}</div>`).join(''):'Henüz kayıt yok.'}
 function normalizeTarget(t){const v=String(t||'').replace(/[^0-9]/g,'');return ['50','100','250','500','750','1000'].includes(v)?v:''}
 function phone(){const val=$('selected').value;if(!val)throw Error('Önce bir hesap seç.');return val}
@@ -32,6 +32,22 @@ $('targetAward').addEventListener('change',()=>{
   currentGame=null;
   $('game').textContent='Hedefi kaydedip durumu tekrar sorgula.';
 });
+function syncGame(){
+  const key=$('selected').value;
+  const account=state?.accounts.find(a=>a.key===key);
+  if(!account){
+    currentGame=null;
+    $('game').textContent='Hesap seçin.';
+    return;
+  }
+  const g=account.game;
+  if(!g||g.target!==$('targetAward').value)return;
+  const open=g.stop_reason&&(!currentGame?.stop_reason||currentGame.key!==key);
+  currentGame={...g,key};
+  renderGame();
+  if(open)$('game').closest('details').open=true;
+}
+$('selected').addEventListener('change',syncGame);
 function renderGame(){
   const g=currentGame;
   if(!g||g.key!==$('selected').value||g.target!==$('targetAward').value){
@@ -40,11 +56,11 @@ function renderGame(){
   }
   const visible=g.awards.filter(a=>a.matches||a.won);
   const rows=visible.map(a=>{
-    const status=!a.matches?'Es geçildi':!a.won?'Kazanılmadı':!a.valid_id?'Kimlik doğrulanamadı':'';
+    const status=!a.matches?'Hedef dışı · Talep edilmedi':!a.won?'Kazanılmadı':!a.valid_id?'Kimlik doğrulanamadı':'';
     const control=status?`<span>${status}</span>`:`<button class="ghost" data-claim="${esc(a.id)}">Talep et</button>`;
     return `<div class="award"><b>${esc(a.name)}</b>${control}</div>`;
   }).join('');
-  $('game').innerHTML=`<h3>${esc(g.name)}</h3><p>${esc(g.message)}</p><div class="details"><div><span>OYNANAN</span><b>${esc(g.total??'–')}</b></div><div><span>LİMİT</span><b>${esc(g.limit??'–')}</b></div><div><span>KALAN</span><b>${esc(g.remaining??'–')}</b></div></div><h3>Ödüller</h3>${rows||'<div class="empty">Ödül kaydı yok.</div>'}`}
+  $('game').innerHTML=`<h3>${esc(g.name)}</h3><p>${esc(g.message)}</p><b>${esc(g.stop_reason)}</b><div class="details"><div><span>OYNANAN</span><b>${esc(g.total??'–')}</b></div><div><span>LİMİT</span><b>${esc(g.limit??'–')}</b></div><div><span>KALAN</span><b>${esc(g.stop_reason?.includes('SA75')?'–':g.remaining??'–')}</b></div></div><h3>Ödüller</h3>${rows||'<div class="empty">Bu yanıtta kazanım görünmüyor.</div>'}`}
 $('game').addEventListener('click',e=>{const id=e.target.dataset.claim;if(!id)return;action(async()=>{const target=savedTarget();if(currentGame?.key!==phone()||currentGame.target!==target)throw Error('Durumu tekrar sorgula.');if(!confirm(target+' TL ödülü talep edilsin mi?'))return;const out=await request('/api/claim',{phone:phone(),target,award_id:id});toast(out.message);currentGame=null;await load();$('game').textContent=out.message})});
 $('speeds').addEventListener('click',e=>{
   if(e.target.dataset.speed)$('intervalSeconds').value=e.target.dataset.speed;
@@ -69,7 +85,7 @@ let refreshing=false;
 setInterval(async()=>{if(document.hidden||$('dashboard').classList.contains('hidden')||refreshing)return;refreshing=true;try{
   const next=await request('/api/state');
   state=next;receivedAt=Date.now();csrf=next.csrf;
-  renderTimer();
+  renderTimer();syncGame();
   // Live logs and counters refresh without overwriting in-progress settings edits.
   $('accountCount').textContent=next.accounts.length;
   $('activeCount').textContent=next.accounts.filter(a=>a.running).length;
